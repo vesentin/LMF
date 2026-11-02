@@ -706,15 +706,7 @@ def handleLPP(lpp_message_asn):
             log.logger_LPP.info(f"LPP_Handler - sequence_number: {lmf_instance.sequence_number}")
             # CHANGED: removed lmf.send_message(...) call here
         log.logger_LPP.info(f'Network Based mode initiate')
-        RequestedSRSTx = {'resourceType': 'aperiodic', 'bandwidth': ('fR1', 'mHz100')}
-        UEReportingInfo = {'reportingAmount': 'ma1', 'reportingInterval': 'none'}
-        UE_TEG_Info_Request = 'onDemand'
-
-        NRPPa_MESSAGE_ = nrppa_gen.PositioningInformationRequest(transaction_idR["transactionNumber"], RequestedSRSTx, UEReportingInfo, UE_TEG_Info_Request)
-        NRPPa_MESSAGE_ENCODED = NRPPa_handler.encodeNRPPa(NRPPa_MESSAGE_)
-        # NOTE: this NRPPa send is UNCHANGED -- it goes to the gNB, not the UE,
-        # so it is not part of the LPP response and is left as a direct send.
-        lmf.send_message(NRPPa_MESSAGE_ENCODED, proto="ngap", imsi=lmf_instance.imsi)
+        lmf.start_positioning_information_exchange(lmf_instance)
         return response_bytes, lmf_instance  # CHANGED: this branch previously had no explicit return -- now explicit
 
     else:

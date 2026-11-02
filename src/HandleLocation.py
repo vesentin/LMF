@@ -25,32 +25,45 @@ def Extract_and_Save_NRPPa_measurements(List_Meas,method):
     return List_Meas_extracted
 
 
-def handle_NRPPa_measurements(List_Meas,method):
-    log.logger_LocAlg.info(f'Number of measuremtns: {len(List_Meas)}')
+def _latest_per_trp(measurements):
+    """Records from parse_measurement_response() -> {trp_id: latest record}."""
+    latest = {}
+    for m in measurements:
+        latest[m['trp_id']] = m
+    return latest
+
+
+def handle_NRPPa_measurements(measurements, method):
+    """measurements: records {'trp_id', 'quantity', 'value_s', 'sfn', 'slot'} from the gNBs."""
+    log.logger_LocAlg.info(f'Number of measurements: {len(measurements)}')
+    per_trp = _latest_per_trp(measurements)
 
     match method:
-        case 'nr-Multi-RTT':
-            log.logger_LocAlg.info("Start handle RTT measurements and positioning algorithm")
-            try:
-                estimation_pos= RTT_positioning_algorithm(List_Meas)
-            except Exception as e:
-                log.logger_LocAlg.error(f'Error in RTT positioning algorithm with error: {e}')
-                estimation_pos= {}
-
         case 'nr-UL-TDOA':
-            log.logger_LocAlg.info("Start handle TDOA measurements and positioning algorithm")
-            # UL relative times of arrival, in TRP order; the first TRP is the reference
-            id_TOA_reference = 0
-            rtoa_diff_s = {i: rtoa - List_Meas[id_TOA_reference]
-                           for i, rtoa in enumerate(List_Meas) if i != id_TOA_reference}
-            log.logger_LocAlg.info(f'The UL-RTOA differences are: {rtoa_diff_s}')
+            if len(per_trp) < 3:
+                log.logger_LocAlg.error(f"UL-TDoA needs measurements from at least 3 TRPs, got {sorted(per_trp)}")
+                return {}
+            # TRP IDs are numbered 1..N in gNB index order (positioning_config TRPIDs), so the
+            # position of TRP k is config.gNBPos[k - 1]; the lowest TRP ID is the reference
+            reference = min(per_trp)
+            rtoa_diff_s = {trp - 1: m['value_s'] - per_trp[reference]['value_s']
+                           for trp, m in per_trp.items() if trp != reference}
+            log.logger_LocAlg.info(f'UL-RTOA differences (s), by gNB index: {rtoa_diff_s}')
             try:
-                estimation_pos= TDOA_positioning_algorithm(rtoa_diff_s, id_TOA_reference)
+                return TDOA_positioning_algorithm(rtoa_diff_s, reference - 1)
             except Exception as e:
-                log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e}')
-                estimation_pos= {}
-    return   estimation_pos
+                log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e!r}', exc_info=True)
+                return {}
 
+        case 'nr-Multi-RTT':
+            log.logger_LocAlg.info(f"Multi-RTT gNB measurements: "
+                                   f"{ {t: (m['quantity'], m['value_s']) for t, m in per_trp.items()} }")
+            log.logger_LocAlg.error("Multi-RTT needs the UE Rx-Tx (LPP) as well: combination not implemented yet")
+            return {}
+
+        case _:
+            log.logger_LocAlg.error(f'Unsupported network-based method {method}')
+            return {}
 
 def handle_TDOA_measurements(prs_id_reference, TDOA_List_Meas):
     """RSTDs keyed by dl-PRS-ID (the reference TRP, if reported, is skipped) -> TDoA position."""

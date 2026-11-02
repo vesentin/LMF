@@ -62,7 +62,7 @@ tac = "000001"
 
 gNB_bitLength= 32
 gNBValue = "00000E00"
-trpID= 0
+trpID= 1
 
 
 #Config information for the Location Alogorthms
@@ -97,3 +97,7 @@ GNB_CONF_PATHS = [os.path.join(GNB_CONF_DIR, f) for f in GNB_CONF_FILES]
 #'nr-DL-TDOA', 'nr-Multi-RTT', or None (default)
 
 SUPL_POS_METHOD = 'nr-DL-TDOA'
+
+# Network-based method started directly by a determine-location request, skipping the LPP
+# capability exchange over NAS: 'nr-Multi-RTT', 'nr-UL-TDOA', or None (LPP capabilities first).
+NETWORK_BASED_METHOD = 'nr-Multi-RTT'

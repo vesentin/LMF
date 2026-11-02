@@ -12,6 +12,15 @@ import HandleLocation as HandleLocation
 from datetime import datetime, timezone
 import time
 
+# NRPPa procedures that are UE-associated (TS 38.455): E-CID, positioning information exchange /
+# update, positioning activation / deactivation. All others (TRP information, Measurement, PRS
+# configuration, ...) are non-UE-associated and go to the gNBs directly.
+UE_ASSOCIATED_PROCEDURES = {2, 3, 4, 5, 9, 10, 17, 18}
+
+
+def is_ue_associated(nrppa_pdu):
+    """nrppa_pdu: NRPPA-PDU value as built by NRPPa_message_gen, e.g. ('initiatingMessage', {...})."""
+    return nrppa_pdu[1]['procedureCode'] in UE_ASSOCIATED_PROCEDURES
 
 def decodeNRPPa(NRPPa_message_ANS1):
     try:
@@ -103,6 +112,7 @@ def handlePositioningActivationResponse(body,nrppatransactionID):
 
     id_LMF_Measurement_ID = 1
     trpID = [config.trpID]
+    lmf_istance.requested_trps = list(trpID)
     reportCharacteristics = 'onDemand'
     timingReportingGranularityFactor= 1
     optional_fields=[]
@@ -129,60 +139,61 @@ def handlePositioningActivationResponse(body,nrppatransactionID):
     return nrppa_message
 
 
-def handleMeasurementResponse(body,nrppatransactionID):
-    lmf_istance=lmf.Lmf().get(nrppatransactionID)
-    method= lmf_istance.mode_method["method"]
-    value = body[0]['value'][1]
+# Measured quantity in a Measurement Response -> field holding its value (TS 38.455)
+MEASURED_FIELD = {'uL-RTOA': 'uLRTOAmeas', 'gNB-RxTxTimeDiff': 'rxTxTimeDiff'}
 
-    if config.FLAG_LATENCY_STUDTY:
 
-        
-        measurement_nrppa_gNB = [2.3112e-6, 2.5879e-6, 2.9948e-6, 1.6683e-6] # Misure TOA in secondi
-        
-        #gNBPos= [{'x': 153.5898,'y': 700},             
-        # {'x': 153.5898,'y':500},
-        # {'x': 153.5898,'y':300},
-        # {'x': 326.7949,'y':800}]
-        
-        lmf_istance.Add_NRPPa_measurement(measurement_nrppa_gNB)
-        # result = {"locationEstimate":{ "shape":"POINT",
-        #                                 "point":{"lon":23.7255,
-        #                                         "lat": 37.972}},
-        #           'timestampOfLocationEstimate' : datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
-        # result.update({'transaction_number': nrppatransactionID })
-        # return {'result':result}
-        if len(lmf_istance.NRPPa_measurements) >= config.NumberMeasNRPPaRequest:
-            log.logger_NRPPa.info(f'Reached the number of measurements requested: {config.NumberMeasNRPPaRequest}')
-            try:
-                log.set_timestamp({'T5':time.time()})
-                result = HandleLocation.handle_NRPPa_measurements(lmf_istance.NRPPa_measurements,method)
-                result.update({'transaction_number': nrppatransactionID })
-                if result == {}:
-                    return {'result':"ERROR"}
-                return {'result':result}
-            except Exception as e:
-                log.logger_NRPPa.error(f'Error in handling Measurement Response with error: {e}')
-                return {'result':"ERROR"}      
-        else:
-            return {"none":"none"}
-    else:
-        measurement_nrppa_gNB= HandleLocation.Extract_and_Save_NRPPa_measurements(value,method)
-        lmf_istance=lmf.Lmf().get(nrppatransactionID)
-        lmf_istance.Add_NRPPa_measurement(measurement_nrppa_gNB)
+def parse_measurement_response(body):
+    """
+    protocolIEs of a Measurement Response -> one record per measurement:
+    {'trp_id', 'quantity', 'value_s', 'sfn', 'slot'}. The timestamp (SFN, slot) is what
+    later pairs the gNB measurement with the UE's report.
+    """
+    out = []
+    for ie in body:
+        if ie['value'][0] != 'TRP-MeasurementResponseList':
+            continue
+        for trp in ie['value'][1]:
+            for res in trp['measurementResult']:
+                quantity, content = res['measuredResultsValue']
+                field = MEASURED_FIELD.get(quantity)
+                if field is None:
+                    log.logger_NRPPa.warning(f"TRP {trp['tRP-ID']}: unsupported measured quantity {quantity}")
+                    continue
+                ts = res.get('timeStamp', {})
+                out.append({'trp_id': trp['tRP-ID'], 'quantity': quantity,
+                            'value_s': HandleLocation.extract_meas_NRPPa(content[field]),
+                            'sfn': ts.get('systemFrameNumber'),
+                            'slot': ts.get('slotIndex', (None, None))[1]})
+    return out
 
-        if len(lmf_istance.NRPPa_measurements) >= config.NumberMeasNRPPaRequest:
-            log.logger_NRPPa.info(f'Reached the number of measurements requested: {config.NumberMeasNRPPaRequest}')
-            try:
-                result = HandleLocation.handle_NRPPa_measurements(lmf_istance.NRPPaMeasurement,method)
-                result.update({'transaction_number': nrppatransactionID })
-                if result == {}:
-                    return {'result':"ERROR"}
-                return {'result':result}
-            except Exception as e:
-                log.logger_NRPPa.error(f'Error in handling Measurement Response with error: {e}')
-                return {'result':"ERROR"}      
-        else:
-            return {"none":"none"}
+
+def handleMeasurementResponse(body, nrppatransactionID):
+    lmf_istance = lmf.Lmf().get(nrppatransactionID)
+    method = lmf_istance.mode_method["method"]
+
+    measurements = parse_measurement_response(body)
+    for m in measurements:
+        log.logger_NRPPa.info(f"TRP {m['trp_id']}: {m['quantity']} = {m['value_s'] * 1e9:.1f} ns "
+                              f"at SFN {m['sfn']} slot {m['slot']}")
+    lmf_istance.Add_NRPPa_measurement(measurements)
+
+    # Wait until every TRP in the Measurement Request has answered
+    requested = set(getattr(lmf_istance, 'requested_trps', []))
+    received = {m['trp_id'] for m in lmf_istance.NRPPa_measurements}
+    if requested and not requested <= received:
+        log.logger_NRPPa.info(f"Waiting for TRPs {sorted(requested - received)}")
+        return {"none": "none"}
+
+    try:
+        result = HandleLocation.handle_NRPPa_measurements(lmf_istance.NRPPa_measurements, method)
+    except Exception as e:
+        log.logger_NRPPa.error(f'Error in handling Measurement Response with error: {e!r}', exc_info=True)
+        return {'result': "ERROR"}
+    if not result:
+        return {'result': "ERROR"}
+    result.update({'transaction_number': nrppatransactionID})
+    return {'result': result}
 
 def handleInitialMessage(Body):
     global UEassociatedMessage_FLAG
@@ -552,7 +563,7 @@ def handlerNRPPa(nrppa_message_asn):
         nrppa_message_asn= encodeNRPPa(ResponseNRPPa_Message)  
         log.logger_NRPPa.debug(nrppa_message_asn)  
 
-        if UEassociatedMessage_FLAG or True:
+        if is_ue_associated(ResponseNRPPa_Message):
             lmf.send_message(nrppa_message_asn,proto="ngap", imsi=lmf_istance.imsi)
         else:
             lmf.send_nonUEassociated(nrppa_message_asn)

@@ -403,7 +403,8 @@ def query_trp_information(gnb_indices=None, timeout=None):
     return trp_table.wait_until_answered([txn], timeout)
 
 def send_message(_encoded_message, proto, imsi,lcs_correlation=None, host=None, port=None):
-    _url = f"http://{config.AMF_IP}:{config.AMF_PORT}/namf-comm/v1/ue-contexts/imsi-{imsi}/n1-n2-messages"
+    supi = imsi if str(imsi).startswith('imsi-') else f'imsi-{imsi}'
+    _url = f"http://{config.AMF_IP}:{config.AMF_PORT}/namf-comm/v1/ue-contexts/{supi}/n1-n2-messages"
     boundary = str(uuid.uuid4())
     content_type = "multipart/related; boundary=" + boundary
     
@@ -520,6 +521,21 @@ def determine_location_NO_DELAY(jdata):
         result_json= 'ERROR'
     return result_json
 
+def start_positioning_information_exchange(lmf_instance):
+    """
+    Start the network-based procedure: NRPPa Positioning Information Request to the serving gNB
+    (SRS configuration for the UE). The rest of the chain (activation, measurement) follows from
+    the responses, in NRPPa_handler.
+    """
+    import NRPPa_message_gen as nrppa_gen
+    import NRPPa_handler
+    RequestedSRSTx = {'resourceType': 'aperiodic', 'bandwidth': ('fR1', 'mHz100')}
+    UEReportingInfo = {'reportingAmount': 'ma1', 'reportingInterval': 'none'}
+    UE_TEG_Info_Request = 'onDemand'
+    message = nrppa_gen.PositioningInformationRequest(lmf_instance.transaction_number, RequestedSRSTx,
+                                                      UEReportingInfo, UE_TEG_Info_Request)
+    log.logger_LMF_istance.info(f"Network-based positioning: Positioning Information Request for {lmf_instance.imsi}")
+    return send_message(NRPPa_handler.encodeNRPPa(message), proto="ngap", imsi=lmf_instance.imsi)
 
 def determine_location(jdata, requested_methods, methods_preference, thread_num=11):
     log.logger_LMF_istance.info('-------- Start determine_location --------"')
@@ -570,27 +586,31 @@ def determine_location(jdata, requested_methods, methods_preference, thread_num=
         lmf.subscribe_N1N2()
         ensure_non_ue_subscription()
         
+        network_based_method = getattr(config, 'NETWORK_BASED_METHOD', None)
+        if network_based_method:
+            # Skip the LPP capability exchange: start the NRPPa procedure directly
+            lmf.set_method_mode({'mode': 'Network-based', 'method': network_based_method})
+            try:
+                start_positioning_information_exchange(lmf)
+            except Exception as e:
+                log.logger_LMF_istance.error(f"ERROR: [start_positioning_information_exchange]: {e!r}")
+        else:
+            # ---------- send LPP RequestCabailities message and wait for N1/N2 message ----------
+            # Generate the body of the LPP message
+            lpp_msg_body = lpp_gen.generate_lpp_request_capabilities(requested_methods)
+            full_lpp_msg = lpp_gen.generate_LPP_MESSAGE(transaction_number=transaction_number, end_transaction=False, sequence_number=lmf.sequence_number, lpp_message_body=lpp_msg_body)
+            # Create and encode the LPP message
+            M = LPP.LPP_PDU_Definitions.LPP_Message
+            M.set_val(full_lpp_msg)
+            encoded_msg = M.to_uper()
+            log.logger_LMF_istance.debug(f"Encoded_msg_type: {type(encoded_msg)}\nEncoded_msg: {encoded_msg}")
+            try:
+                r = send_message(_encoded_message=encoded_msg, proto="5gnas", imsi=lmf.imsi, lcs_correlation=lmf.lcs_corr_id)
+            except Exception as e:
+                log.logger_LMF_istance.error(f"ERROR: [send_message]: {e}")
+                exit()
+            log.logger_LMF_istance.debug(f"http_body_response: {r.text}")
 
-        # ---------- send LPP RequestCabailities message and wait for N1/N2 message ----------
-        # Generate the body of the LPP message    
-        lpp_msg_body = lpp_gen.generate_lpp_request_capabilities(requested_methods)
-        full_lpp_msg = lpp_gen.generate_LPP_MESSAGE(transaction_number=transaction_number, end_transaction=False, sequence_number=lmf.sequence_number, lpp_message_body=lpp_msg_body)
-        # Create and encode the LPP message
-        M = LPP.LPP_PDU_Definitions.LPP_Message
-        M.set_val(full_lpp_msg)
-        encoded_msg = M.to_uper()
-        log.logger_LMF_istance.debug(f"Encoded_msg_type: {type(encoded_msg)}\nEncoded_msg: {encoded_msg}")
-        # Create and send the HTTP message
-        # ---------- send LPP RequestCabailities message and wait for N1/N2 message ----------
-        try:
-            r = send_message(_encoded_message=encoded_msg, proto="5gnas", imsi=lmf.imsi, lcs_correlation=lmf.lcs_corr_id)
-        except Exception as e:
-            log.logger_LMF_istance.error(f"ERROR: [send_message]: {e}")
-            exit()
-        http_code = r.status_code
-        http_body_response = r.text
-        
-        log.logger_LMF_istance.debug(f"http_body_response: {http_body_response}")
         # ---------- wait for N1/N2 message ----------
         log.logger_LMF_istance.info(f"LOCATION - Thread: {threading.get_ident()} - Waiting for event: {lmf.event} - Status: {lmf.get_event_status()}")
         lmf.wait_event(max_time=60)
