@@ -733,3 +733,87 @@ def generate_LPP__with_ACK(transaction_number, end_transaction, sequence_number,
         } 
     return lpp_msg
 
+# GENERATE LPP PROVIDE LOCATION INFORMATION (UE / SUPL-client -> LMF direction)
+# Counterpart to generate_lpp_request_location_request(). Built by the SUPL client on behalf of
+# the UE, from the raw measurements the UE returns over its socket (see ue_stub.py for the format).
+import math
+
+_TC = 1 / (480000 * 4096)   # basic NR time unit Tc, seconds
+
+_SLOT_CHOICE = {15: 'scs15-r16', 30: 'scs30-r16', 60: 'scs60-r16', 120: 'scs120-r16'}
+
+
+def _encode_timing_value(value_s, k=0):
+    """
+    Seconds -> (CHOICE name, reported value) for nr-RSTD-r16 / nr-UE-RxTxTimeDiff-r16 at
+    resolution 2^k Tc. Inverse of HandleLocation.extract_meas_LPP(): the range is about
+    +-985024 Tc (+-0.5 ms), values outside it saturate at 0 / max.
+    """
+    factor = 2 ** k
+    max_value = math.ceil(1970049 / factor)
+    v = math.floor((value_s / _TC + 985024) / factor) + 1
+    return (f'k{k}-r16', min(max(v, 0), max_value))
+
+
+def _meas_common(m):
+    """Fields shared by DL-TDoA and Multi-RTT measurement elements."""
+    element = {
+        'dl-PRS-ID-r16': m['dl_prs_id'],
+        'nr-TimeStamp-r16': {
+            'dl-PRS-ID-r16': m['dl_prs_id'],
+            'nr-SFN-r16': m['sfn'] % 1024,
+            'nr-Slot-r16': (_SLOT_CHOICE[m.get('scs_khz', 15)], m['slot']),
+        },
+        # placeholder: timing quality is not estimated by the UE yet
+        'nr-TimingQuality-r16': {'timingQualityValue-r16': 1, 'timingQualityResolution-r16': 'm1'},
+    }
+    if 'pci' in m:
+        element['nr-PhysCellID-r16'] = m['pci']
+    if 'rsrp' in m:
+        element['nr-DL-PRS-RSRP-Result-r16'] = m['rsrp']
+    return element
+
+
+def generate_lpp_provide_location_information(method, report, k=0):
+    """
+    method: 'nr-DL-TDOA' or 'nr-Multi-RTT'.
+    report: {'reference': dl-PRS-ID of the reference TRP (DL-TDoA only),
+             'meas': [{'dl_prs_id', 'sfn', 'slot', optional 'scs_khz', 'pci', 'rsrp',
+                       'toa_ns' (DL-TDoA) or 'rx_tx_ns' (Multi-RTT)}, ...]}
+    """
+    meas = report['meas']
+    match method:
+        case 'nr-DL-TDOA':
+            ref = report['reference']
+            toa = {m['dl_prs_id']: m['toa_ns'] for m in meas}
+            # The LMF (HandleLocation.handle_TDOA_measurements) expects the reference TRP
+            # first in the list, with RSTD 0
+            ordered = sorted(meas, key=lambda m: m['dl_prs_id'] != ref)
+            elements = []
+            for m in ordered:
+                element = _meas_common(m)
+                element['nr-RSTD-r16'] = _encode_timing_value((m['toa_ns'] - toa[ref]) * 1e-9, k)
+                elements.append(element)
+            ies = {'nr-DL-TDOA-ProvideLocationInformation-r16': {
+                'nr-DL-TDOA-SignalMeasurementInformation-r16': {
+                    'dl-PRS-ReferenceInfo-r16': {'dl-PRS-ID-r16': ref},
+                    'nr-DL-TDOA-MeasList-r16': elements}}}
+
+        case 'nr-Multi-RTT':
+            elements = []
+            for m in meas:
+                element = _meas_common(m)
+                element['nr-UE-RxTxTimeDiff-r16'] = _encode_timing_value(m['rx_tx_ns'] * 1e-9, k)
+                elements.append(element)
+            signal = {'nr-Multi-RTT-MeasList-r16': elements}
+            if 'nta_offset' in report:      # 'nTA1'..'nTA4', see TS 37.355
+                signal['nr-NTA-Offset-r16'] = report['nta_offset']
+            ies = {'nr-Multi-RTT-ProvideLocationInformation-r16': {
+                'nr-Multi-RTT-SignalMeasurementInformation-r16': signal}}
+
+        case _:
+            log.logger_LPP.error(f"Unsupported method in generate_lpp_provide_location_information: {method}")
+            return generate_lpp_error("incorrectDataValue")
+
+    return ("c1", ("provideLocationInformation",
+                   {"criticalExtensions": ("c1", ("provideLocationInformation-r9", ies))}))

@@ -338,6 +338,24 @@ def send_prs_payload_to_ue(sock, ue_payload_bytes):
     header = struct.pack('>I', len(ue_payload_bytes))
     sock.sendall(header + ue_payload_bytes)
 
+def _recv_exact(sock, n):
+    data = b''
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("Socket closed before the full payload was received")
+        data += chunk
+    return data
+
+
+def recv_ue_payload(sock):
+    """
+    Receive one payload sent back by the UE on its SUPL socket, framed like
+    send_prs_payload_to_ue(): 4-byte big-endian length, then the payload.
+    """
+    (length,) = struct.unpack('>I', _recv_exact(sock, 4))
+    return _recv_exact(sock, length)
+
 # ---------------------------------------------------------------------
 # Quick self-test: build, encode, and round-trip-verify every message
 # ---------------------------------------------------------------------

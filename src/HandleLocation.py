@@ -80,7 +80,7 @@ def handle_TDOA_measurements(prs_id_reference,TDOA_List_Meas):
     try:
         estimation_pos= TDOA_positioning_algorithm(TOA_reference,id_TOA_reference,TOA_measurements[1:])
     except Exception as e:
-        log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e}')
+        log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e!r}', exc_info=True)
         estimation_pos = {}
     if estimation_pos=={}:
         log.logger_LocAlg.error("Error in TDOA positioning algorithm")

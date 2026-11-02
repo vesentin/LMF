@@ -31,24 +31,6 @@ def decodeLPP(LPP_message_ANS1):
     except:
         log.logger_LPP.error('Error during decoding the LPP message')
         return None
-#unused, now the ue decodes the whole message
-def encode_nr_dl_prs_assistance_data(assistance_data_dict):
-    """
-    Encode just the NR-DL-PRS-AssistanceData-r16 IE to UPER bytes,
-    independent of the full LPP message envelope. Used by SUPL transports
-    that need to forward only the bare IE to the UE (matching what the
-    posSIB broadcast path already delivers), rather than a full
-    transactional LPP message.
-    """
-    try:
-        log.logger_LPP.info('Encoding NR-DL-PRS-AssistanceData-r16')
-        IE = LPP.LPP_PDU_Definitions.NR_DL_PRS_AssistanceData_r16
-        IE.set_val(assistance_data_dict)
-        return IE.to_uper()
-    except Exception as e:
-        log.logger_LPP.error(f'Error encoding NR-DL-PRS-AssistanceData-r16: {e}')
-        return None
-#---------------------------------------------------------------------
 
 def extractPosModeSupported(mode_received,otdoa=False):
     if otdoa:
@@ -255,27 +237,8 @@ def handle_request_assistance_data(body):
                         log.logger_LPP.warning("Not supported method at the moment")     
                     case 'wlan-RequestAssistanceData-r14':
                         log.logger_LPP.info(f'Requested assistance data for {items} method')
-                        log.logger_LPP.warning("Not supported method at the moment")                         
-                    case 'nr-Multi-RTT-RequestAssistanceData-r16':
-                        log.logger_LPP.info(f'Requested assistance data for {items} method')
-                        BodyX= RequestAssistanceData[items]
-
-                        #info_needed=extract_info_neded(BodyX['nr-AdType-r16']) # TODO
-
-                        for items2 in BodyX:
-                            log.logger_LPP.debug(f'Assistance data requested: {items2}')
-                            # CALL FUNCTION TO NRPPa PROCEDURE TO OBTAIN THE REQUEST                        
-                        result = lpp_gen.generate_lpp_provide_assistance_data(items)
-                        log.logger_LPP.debug(f'Assistance data provided: {result}')
-
-                    case 'nr-DL-AoD-RequestAssistanceData-r16':
-                        log.logger_LPP.info(f'Requested assistance data for {items} method')
-                        BodyX= RequestAssistanceData[items]
-                        for items2 in BodyX:
-                            log.logger_LPP.debug(f'Assistance data requested: {items2}')
-                        log.logger_LPP.warning("Not supported method at the moment")                         
-
-                    case 'nr-DL-TDOA-RequestAssistanceData-r16':
+                        log.logger_LPP.warning("Not supported method at the moment")
+                    case 'nr-Multi-RTT-RequestAssistanceData-r16' | 'nr-DL-TDOA-RequestAssistanceData-r16':
                         log.logger_LPP.info(f'Requested assistance data for {items} method')
                         BodyX= RequestAssistanceData[items]
                         for items2 in BodyX:
@@ -288,7 +251,13 @@ def handle_request_assistance_data(body):
                         trp_entries = {e.gnb_index: e for e in trp_table.snapshot() if e.gnb_index is not None}
                         result = lpp_gen.generate_lpp_provide_assistance_data(
                             items, serving_pci=BodyX.get('nr-PhysCellID-r16'), trp_entries=trp_entries)
-                        log.logger_LPP.debug(f'Assistance data provided: {result}')
+                        log.logger_LPP.debug(f'Assistance data provided: {result}')                         
+                    case 'nr-DL-AoD-RequestAssistanceData-r16':
+                        log.logger_LPP.info(f'Requested assistance data for {items} method')
+                        BodyX= RequestAssistanceData[items]
+                        for items2 in BodyX:
+                            log.logger_LPP.debug(f'Assistance data requested: {items2}')
+                        log.logger_LPP.warning("Not supported method at the moment")                         
                     case _:
                         log.logger_LPP.error('No assistance data for this {items} method')
                         result = 'error'
@@ -490,6 +459,28 @@ def ensure_session_for_lpp(lpp_message_asn, default_method_preference=None):
         lmf.Lmf().create(jdata, transaction_number, default_method_preference or [])
         return lmf.Lmf().get(transaction_number)
 
+def lpp_body_type(lpp_message_asn):
+    """Message type of an encoded LPP message ('provideLocationInformation', ...), None if ack only."""
+    lpp_message = decodeLPP(lpp_message_asn)
+    if not lpp_message or 'lpp-MessageBody' not in lpp_message:
+        return None
+    body = lpp_message['lpp-MessageBody']
+    return body[1][0] if body[0] == 'c1' else None
+
+
+def generate_request_location_information(lmf_instance, request_lpp_asn, method, mode='UE-Assisted'):
+    """
+    Encoded LPP Request Location Information for 'method' ('nr-DL-TDOA', 'nr-Multi-RTT'),
+    sent by the LMF on its own initiative (e.g. over SUPL after the assistance data).
+    Uses the transaction number of the UE's earlier message, which identifies the LMF session.
+    """
+    transaction_number = decodeLPP(request_lpp_asn)['transactionID']['transactionNumber']
+    lmf_instance.set_method_mode({'mode': mode, 'method': method})
+    body = lpp_gen.generate_lpp_request_location_request(method, mode, {'QoS': lmf_instance.QoS})
+    lmf_instance.sequence_number += 1
+    message = lpp_gen.generate_LPP_MESSAGE(transaction_number, False, lmf_instance.sequence_number, body)
+    return encodeLPP(message)
+
 def handleLPP(lpp_message_asn):
     """
     CHANGED: this function now RETURNS the encoded LPP response bytes
@@ -593,7 +584,7 @@ def handleLPP(lpp_message_asn):
                     if mode_method_selected["mode"] == 'error':
                         ResponseLPP_Message_body = lpp_gen.generate_lpp_error("undefined")
                         endTransaction = True
-                    elif mode_method_selected["mode"] == 'Network-Based':
+                    elif mode_method_selected["mode"] == 'Network-based':
                         ResponseLPP_Message_body = {}
                     else:
                         ResponseLPP_Message_body = lpp_gen.generate_lpp_request_location_request(mode_method_selected['method'], mode_method_selected["mode"], configuration)

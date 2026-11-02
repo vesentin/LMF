@@ -14,13 +14,8 @@ import trp_table
 import dataclasses
 
 import socket
-from supl_message import (
-    build_slp_session_id,
-    encode_supl_response,
-    encode_supl_pos,
-    recv_ulp_pdu,
-)
-
+from supl_message import (build_slp_session_id, encode_supl_response, encode_supl_pos,
+                          encode_supl_end, recv_ulp_pdu)
 
 active_requests = dict()
 
@@ -292,6 +287,8 @@ def hande_http_cipher_key_data():
 SUPL_HOST = "0.0.0.0"
 SUPL_PORT = 65001  # or pull from config, e.g. config.SUPL_PORT
 
+SUPL_END_ON = ('provideLocationInformation', 'abort', 'error')
+
 def supl_server_loop():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
         server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -322,6 +319,28 @@ def supl_server_loop():
                             if response_bytes is not None:
                                 conn.sendall(encode_supl_pos(session_id_value, response_bytes))
 
+                            # With a positioning method configured, the LMF continues the session
+                            # with a Request Location Information; otherwise the SET ends it.
+                            method = getattr(config, 'SUPL_POS_METHOD', None)
+                            if method and lmf_instance is not None:
+                                request_bytes = generate_request_location_information(lmf_instance, request_lpp_bytes, method)
+                                conn.sendall(encode_supl_pos(session_id_value, request_bytes))
+                                log.logger_LMF_API.info(f"SUPL: requested location information ({method})")
+
+                        elif msg_type == 'SUPLPOS':
+                            # LPP from the SET: Provide Location Information, acknowledgements, errors
+                            lpp_bytes = msg_value['posPayLoad'][1]['lPPPayload'][0]
+                            ensure_session_for_lpp(lpp_bytes)
+                            body_type = lpp_body_type(lpp_bytes)
+                            log.logger_LMF_API.info(f"SUPL POS from SET: {body_type or 'acknowledgement'}")
+                            response_bytes, lmf_instance = handleLPP(lpp_bytes)
+                            if response_bytes is not None:
+                                conn.sendall(encode_supl_pos(session_id_value, response_bytes))
+                            if body_type in SUPL_END_ON:
+                                conn.sendall(encode_supl_end(session_id_value))
+                                log.logger_LMF_API.info("SUPL session complete (ended by the LMF).")
+                                break
+
                         elif msg_type == 'SUPLEND':
                             log.logger_LMF_API.info("SUPL session complete.")
                             break
@@ -333,6 +352,7 @@ def supl_server_loop():
                 # A single bad/crashed client should never take down the
                 # whole SUPL listener -- log it and go back to accept().
                 log.logger_LMF_API.error(f"SUPL session error: {e}")
+
 if __name__ == '__main__':
     threading.Thread(target=supl_server_loop, daemon=True).start()
     threading.Thread(target=lmf.non_ue_subscription_loop, daemon=True).start()

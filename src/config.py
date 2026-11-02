@@ -92,3 +92,8 @@ GNB_CONF_FILES = [f.strip() for f in
                   (os.environ.get('GNB_CONF_FILES') or ','.join(DEFAULT_GNB_CONF_FILES)).split(',')
                   if f.strip()]
 GNB_CONF_PATHS = [os.path.join(GNB_CONF_DIR, f) for f in GNB_CONF_FILES]
+
+#Positioning method the LMF requests over SUPL after the assistance data
+#'nr-DL-TDOA', 'nr-Multi-RTT', or None (default)
+
+SUPL_POS_METHOD = 'nr-DL-TDOA'
