@@ -39,50 +39,36 @@ def handle_NRPPa_measurements(List_Meas,method):
 
         case 'nr-UL-TDOA':
             log.logger_LocAlg.info("Start handle TDOA measurements and positioning algorithm")
-            TOA_measurements = list()
-
-
+            # UL relative times of arrival, in TRP order; the first TRP is the reference
             id_TOA_reference = 0
-            TOA_reference=List_Meas[id_TOA_reference]
-            for i,RTOA in enumerate(List_Meas):
-                if i!= id_TOA_reference:
-                    TOA_measurements.append(RTOA)
-                    
-                    
-            log.logger_LocAlg.info(f'The TOA measurements are: {TOA_measurements}')
+            rtoa_diff_s = {i: rtoa - List_Meas[id_TOA_reference]
+                           for i, rtoa in enumerate(List_Meas) if i != id_TOA_reference}
+            log.logger_LocAlg.info(f'The UL-RTOA differences are: {rtoa_diff_s}')
             try:
-                estimation_pos= TDOA_positioning_algorithm(TOA_reference,id_TOA_reference,TOA_measurements)
+                estimation_pos= TDOA_positioning_algorithm(rtoa_diff_s, id_TOA_reference)
             except Exception as e:
                 log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e}')
                 estimation_pos= {}
     return   estimation_pos
 
 
-def handle_TDOA_measurements(prs_id_reference,TDOA_List_Meas):
-
-    TOA_measurements=[0] * (len(TDOA_List_Meas))
-    log.logger_LocAlg.info('Start handle TDOA measurements')
-
-    for id,meas in enumerate(TDOA_List_Meas):
-        if meas['dl-PRS-ID-r16'] == prs_id_reference['dl-PRS-ID-r16']:
-            TOA_reference = extract_meas_LPP(meas['nr-RSTD-r16'])
-            id_TOA_reference=id
-    log.logger_LocAlg.debug(f"Reference id: {id_TOA_reference} with TOA: {TOA_reference}")
-    ind=1
+def handle_TDOA_measurements(prs_id_reference, TDOA_List_Meas):
+    """RSTDs keyed by dl-PRS-ID (the reference TRP, if reported, is skipped) -> TDoA position."""
+    reference_id = prs_id_reference['dl-PRS-ID-r16']
+    rstd_s = {}
     for meas in TDOA_List_Meas:
-        log.logger_LocAlg.debug(f"Information TDOA measurement number {ind}")
-        log.logger_LocAlg.debug(meas['nr-RSTD-r16'])
-        TOA_measurements[ind-1] = extract_meas_LPP(meas['nr-RSTD-r16']) 
-        ind=ind+1
-
-    log.logger_LocAlg.info(f"The TOA measurements are: {TOA_measurements[1:]}")
+        prs_id = meas['dl-PRS-ID-r16']
+        log.logger_LocAlg.debug(f"TDOA measurement for dl-PRS-ID {prs_id}: {meas['nr-RSTD-r16']}")
+        if prs_id != reference_id:
+            rstd_s[prs_id] = extract_meas_LPP(meas['nr-RSTD-r16'])
+    log.logger_LocAlg.info(f"Reference dl-PRS-ID {reference_id}, RSTDs (s): {rstd_s}")
 
     try:
-        estimation_pos= TDOA_positioning_algorithm(TOA_reference,id_TOA_reference,TOA_measurements[1:])
+        estimation_pos = TDOA_positioning_algorithm(rstd_s, reference_id)
     except Exception as e:
         log.logger_LocAlg.error(f'Error in TDOA positioning algorithm with error: {e!r}', exc_info=True)
         estimation_pos = {}
-    if estimation_pos=={}:
+    if estimation_pos == {}:
         log.logger_LocAlg.error("Error in TDOA positioning algorithm")
         return "error"
     return estimation_pos
