@@ -390,299 +390,138 @@ def prs_cfg_from_nrppa(prs):
         'SCS': s['subcarrierSpacing'],
     }
 
+def _build_dl_prs_assistance_data(label, serving_pci=None, trp_entries=None):
+    """
+    Build the DL-PRS assistance data shared by DL-TDoA and Multi-RTT: in TS 37.355 both
+    NR-DL-TDOA-ProvideAssistanceData-r16 and NR-Multi-RTT-ProvideAssistanceData-r16 carry
+    nr-DL-PRS-AssistanceData-r16 and nr-SelectedDL-PRS-IndexList-r16, since in both methods
+    the UE measures the same PRS. 'label' only names the method in the logs.
+    """
+    prs_configs = read_prs_config()
+
+    reference_id = next(iter(prs_configs))
+    if serving_pci is not None:
+        for i in prs_configs:
+            if read_gnb_cell_info(config.GNB_CONF_PATHS[i])['PhysCellID'] == serving_pci:
+                reference_id = i
+                break
+    log.logger_LPP.info(f"{label} assistance data: reference TRP = gNB index {reference_id}")
+    assistance_data_per_freq = []
+    used_cfgs = []
+    ssb_configs = []  # one SSB configuration per reported TRP, the UE does not use this
+    for trp_index, cfg in prs_configs.items():
+        cell_info = read_gnb_cell_info(config.GNB_CONF_PATHS[trp_index])
+        entry = (trp_entries or {}).get(trp_index)
+
+        # PCI and cell global identity: reported by the gNB over NRPPa if available, else gNB .conf
+        if entry and entry.pci is not None and entry.nr_cell_id is not None:
+            pci, mcc, mnc, nci, source = entry.pci, entry.mcc, entry.mnc, entry.nr_cell_id, "TRP table"
+        else:
+            pci, mcc, mnc, nci, source = (cell_info['PhysCellID'], cell_info['mcc'], cell_info['mnc'],
+                                          cell_info['nr_cell_identity'], ".conf")
+
+        # PRS configuration: reported by the gNB over NRPPa if available, else prs.conf
+        if entry and entry.prs:
+            cfg, prs_source = prs_cfg_from_nrppa(entry.prs), "TRP table"
+        else:
+            prs_source = "prs.conf"
+        used_cfgs.append(cfg)
+        ssb_configs.append({
+            'nr-PhysCellID-r16': pci,
+            'nr-ARFCN-r16': cell_info['SSB_ARFCN'],   
+            'ss-PBCH-BlockPower-r16': -25,
+            'halfFrameIndex-r16': 1,
+            'ssb-periodicity-r16': 'ms20',
+            'ssb-PositionsInBurst-r16': ('mediumBitmap-r16', (1, 8)),
+            'ssb-SubcarrierSpacing-r16': _prs_scs_name(cell_info['SCS']),
+            'sfn-SSB-Offset-r16': 0
+        })
+
+        log.logger_LPP.info(f"{label} assistance data: gNB index {trp_index}, PCI {pci}, "
+                            f"cell {nci} (source: {source}), PRS (source: {prs_source})")
+        resource_set = _build_prs_resource_set(cfg, resource_set_id=4, scs=cell_info['SCS'],
+                                               phys_cell_id=pci)
+        assistance_data_per_freq.append({
+            'dl-PRS-ID-r16': trp_index,
+            'nr-PhysCellID-r16': pci,
+            'nr-CellGlobalID-r16': {
+                'mcc-r15': [int(d) for d in mcc],
+                'mnc-r15': [int(d) for d in mnc],
+                'nr-cellidentity-r15': (nci, 36)
+            },
+            'nr-ARFCN-r16': cell_info['SSB_ARFCN'],
+            'nr-DL-PRS-SFN0-Offset-r16': {'sfn-Offset-r16': 0, 'integerSubframeOffset-r16': 0},
+            'nr-DL-PRS-ExpectedRSTD-r16': 4,
+            'nr-DL-PRS-ExpectedRSTD-Uncertainty-r16': 55,
+            'nr-DL-PRS-Info-r16': {'nr-DL-PRS-ResourceSetList-r16': [resource_set]},
+            'prs-OnlyTP-r16': 'true'
+        })
+
+    first_cfg = used_cfgs[0]
+    effective_num_rb = _effective_prs_bandwidth_rb(first_cfg['NumRB'])
+    return {
+        'nr-DL-PRS-AssistanceData-r16': {
+            'nr-DL-PRS-ReferenceInfo-r16': {
+                'dl-PRS-ID-r16': reference_id,
+                'nr-DL-PRS-ResourceID-List-r16': [0]
+            },
+            'nr-DL-PRS-AssistanceDataList-r16': [
+                {
+                    'nr-DL-PRS-PositioningFrequencyLayer-r16': {
+                        'dl-PRS-SubcarrierSpacing-r16': first_cfg.get('SCS', 'kHz15'),
+                        'dl-PRS-ResourceBandwidth-r16': _prs_bandwidth(effective_num_rb),
+                        'dl-PRS-StartPRB-r16': first_cfg.get('StartPRB', 0),
+                        'dl-PRS-PointA-r16': first_cfg.get('PointA', cell_info['ARFCN']),
+                        'dl-PRS-CombSizeN-r16': _prs_comb_size(first_cfg['CombSize']),
+                        'dl-PRS-CyclicPrefix-r16': 'normal'
+                    },
+                    'nr-DL-PRS-AssistanceDataPerFreq-r16': assistance_data_per_freq
+                }
+            ],
+            'nr-SSB-Config-r16': ssb_configs
+        },
+        'nr-SelectedDL-PRS-IndexList-r16': [
+            {
+                'nr-SelectedDL-PRS-FrequencyLayerIndex-r16': 1,
+                'nr-SelectedDL-PRS-IndexListPerFreq-r16': [
+                    {
+                        'nr-SelectedTRP-Index-r16': trp_index + 1,
+                        'dl-SelectedPRS-ResourceSetIndexList-r16': [
+                            {
+                                'nr-DL-SelectedPRS-ResourceSetIndex-r16': 1,
+                                'dl-SelectedPRS-ResourceIndexList-r16': [
+                                    {'nr-DL-SelectedPRS-ResourceIdIndex-r16': 1}
+                                ]
+                            }
+                        ]
+                    }
+                    for trp_index in prs_configs
+                ]
+            }
+        ]
+    }
+
+
+# Provide Assistance Data field for each method; the content is the same DL-PRS assistance data
+_PROVIDE_ASSISTANCE_FIELD = {
+    'nr-DL-TDOA-RequestAssistanceData-r16': ('nr-DL-TDOA-ProvideAssistanceData-r16', 'DL-TDoA'),
+    'nr-Multi-RTT-RequestAssistanceData-r16': ('nr-Multi-RTT-ProvideAssistanceData-r16', 'Multi-RTT'),
+}
+
 def generate_lpp_provide_assistance_data(method, serving_gnb_conf=None, serving_pci=None, trp_entries=None):
+    if method not in _PROVIDE_ASSISTANCE_FIELD:
+        log.logger_LPP.error(f"Unsupported method in generate_lpp_provide_assistance_data: {method}")
+        return generate_lpp_error("incorrectDataValue")
 
-    match method:
-
-        case 'nr-Multi-RTT-RequestAssistanceData-r16':
-
-            prs_configs = read_prs_config()
-            cfg = prs_configs[0]
-            cell_info = read_gnb_cell_info(config.GNB_CONF_PATH[0])
-            resource_set = _build_prs_resource_set(
-                cfg,
-                resource_set_id=4,
-                scs=cell_info['SCS']
-            )
-
-            AssistanceDataRTT = {
-                'nr-DL-PRS-AssistanceData-r16': {
-                    'nr-DL-PRS-ReferenceInfo-r16': {
-                        'dl-PRS-ID-r16': 11,
-                        'nr-DL-PRS-ResourceID-List-r16': [3, 4]
-                    },
-
-                    'nr-DL-PRS-AssistanceDataList-r16': [
-                        {
-                            'nr-DL-PRS-PositioningFrequencyLayer-r16': {
-                                'dl-PRS-SubcarrierSpacing-r16': 'kHz15',
-                                'dl-PRS-ResourceBandwidth-r16': 21,
-                                'dl-PRS-StartPRB-r16': 22,
-                                'dl-PRS-PointA-r16': 444,
-                                'dl-PRS-CombSizeN-r16': 'n2',
-                                'dl-PRS-CyclicPrefix-r16': 'normal'
-                            },
-
-                            'nr-DL-PRS-AssistanceDataPerFreq-r16': [
-                                {
-                                    'dl-PRS-ID-r16': 44,
-
-                                    'nr-PhysCellID-r16': 33,
-
-                                    'nr-CellGlobalID-r16': {
-                                        'mcc-r15': [
-                                            int(config.mcc[0]),
-                                            int(config.mcc[1]),
-                                            int(config.mcc[2])
-                                        ],
-                                        'mnc-r15': [
-                                            int(config.mnc[0]),
-                                            int(config.mnc[1])
-                                        ],
-                                        'nr-cellidentity-r15': (5, 36)
-                                    },
-
-                                    'nr-ARFCN-r16': 445,
-
-                                    'nr-DL-PRS-SFN0-Offset-r16': {
-                                        'sfn-Offset-r16': 44,
-                                        'integerSubframeOffset-r16': 5
-                                    },
-
-                                    'nr-DL-PRS-ExpectedRSTD-r16': 4,
-
-                                    'nr-DL-PRS-ExpectedRSTD-Uncertainty-r16': 55,
-
-                                    'nr-DL-PRS-Info-r16': {
-                                        'nr-DL-PRS-ResourceSetList-r16': [
-                                            resource_set
-                                        ]
-                                    },
-
-                                    'prs-OnlyTP-r16': 'true'
-                                }
-                            ]
-                        }
-                    ],
-
-                    'nr-SSB-Config-r16': [
-                        {
-                            'nr-PhysCellID-r16': 33,
-                            'nr-ARFCN-r16': 445,
-                            'ss-PBCH-BlockPower-r16': 44,
-                            'halfFrameIndex-r16': 1,
-                            'ssb-periodicity-r16': 'ms5',
-                            'ssb-PositionsInBurst-r16': (
-                                'mediumBitmap-r16',
-                                (1, 8)
-                            ),
-                            'ssb-SubcarrierSpacing-r16': _prs_scs_name(cell_info['SCS']),
-                            'sfn-SSB-Offset-r16': 2
-                        }
-                    ]
-                },
-
-                'nr-SelectedDL-PRS-IndexList-r16': [
-                    {
-                        'nr-SelectedDL-PRS-FrequencyLayerIndex-r16': 1,
-
-                        'nr-SelectedDL-PRS-IndexListPerFreq-r16': [
-                            {
-                                'nr-SelectedTRP-Index-r16': 1,
-
-                                'dl-SelectedPRS-ResourceSetIndexList-r16': [
-                                    {
-                                        'nr-DL-SelectedPRS-ResourceSetIndex-r16': 1,
-
-                                        'dl-SelectedPRS-ResourceIndexList-r16': [
-                                            {
-                                                'nr-DL-SelectedPRS-ResourceIdIndex-r16': 1
-                                            }
-                                        ]
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            }
-
-            ResponseLPP_Message_body = (
-                "c1",
-                (
-                    "provideAssistanceData",
-                    {
-                        "criticalExtensions": (
-                            "c1",
-                            (
-                                "provideAssistanceData-r9",
-                                {
-                                    'nr-Multi-RTT-ProvideAssistanceData-r16':
-                                        AssistanceDataRTT
-                                }
-                            )
-                        )
-                    }
-                )
-            )
-
-
-        case "nr-DL-TDOA-RequestAssistanceData-r16":
-
-            prs_configs = read_prs_config()
-
-            reference_id = next(iter(prs_configs))
-            if serving_pci is not None:
-                for i in prs_configs:
-                    if read_gnb_cell_info(config.GNB_CONF_PATHS[i])['PhysCellID'] == serving_pci:
-                        reference_id = i
-                        break
-            log.logger_LPP.info(f"DL-TDoA assistance data: reference TRP = gNB index {reference_id}")
-            assistance_data_per_freq = []
-            used_cfgs = []
-            ssb_configs = [] #one SSB configuration per reported TRP, the UE does not use this 
-            for trp_index, cfg in prs_configs.items():
-                cell_info = read_gnb_cell_info(config.GNB_CONF_PATHS[trp_index])
-                entry = (trp_entries or {}).get(trp_index)
-
-                # PCI and cell global identity: reported by the gNB over NRPPa if available, else gNB .conf
-                if entry and entry.pci is not None and entry.nr_cell_id is not None:
-                    pci, mcc, mnc, nci, source = entry.pci, entry.mcc, entry.mnc, entry.nr_cell_id, "TRP table"
-                else:
-                    pci, mcc, mnc, nci, source = (cell_info['PhysCellID'], cell_info['mcc'], cell_info['mnc'],
-                                                  cell_info['nr_cell_identity'], ".conf")
-
-                # PRS configuration: reported by the gNB over NRPPa if available, else prs.conf
-                if entry and entry.prs:
-                    cfg, prs_source = prs_cfg_from_nrppa(entry.prs), "TRP table"
-                else:
-                    prs_source = "prs.conf"
-                used_cfgs.append(cfg)
-                ssb_configs.append({
-                    'nr-PhysCellID-r16': pci,
-                    'nr-ARFCN-r16': cell_info['SSB_ARFCN'],   # CD-SSB ARFCN, not Point A
-                    'ss-PBCH-BlockPower-r16': -25,
-                    'halfFrameIndex-r16': 1,
-                    'ssb-periodicity-r16': 'ms20',
-                    'ssb-PositionsInBurst-r16': ('mediumBitmap-r16', (1, 8)),
-                    'ssb-SubcarrierSpacing-r16': _prs_scs_name(cell_info['SCS']),
-                    'sfn-SSB-Offset-r16': 0
-                })
-
-                log.logger_LPP.info(f"DL-TDoA assistance data: gNB index {trp_index}, PCI {pci}, "
-                                    f"cell {nci} (source: {source}), PRS (source: {prs_source})")
-                resource_set = _build_prs_resource_set(
-                    cfg,
-                    resource_set_id=4,
-                    scs=cell_info['SCS'],
-                    phys_cell_id=pci
-                )
-                assistance_data_per_freq.append({
-                    'dl-PRS-ID-r16': trp_index,
-                    'nr-PhysCellID-r16': pci,
-
-                    'nr-CellGlobalID-r16': {
-                        'mcc-r15': [int(d) for d in mcc],
-                        'mnc-r15': [int(d) for d in mnc],
-                        'nr-cellidentity-r15': (nci, 36)
-                    },
-
-                    'nr-ARFCN-r16': cell_info['SSB_ARFCN'],
-
-                    'nr-DL-PRS-SFN0-Offset-r16': {
-                        'sfn-Offset-r16': 0,
-                        'integerSubframeOffset-r16': 0
-                    },
-
-                    'nr-DL-PRS-ExpectedRSTD-r16': 4,
-                    'nr-DL-PRS-ExpectedRSTD-Uncertainty-r16': 55,
-
-                    'nr-DL-PRS-Info-r16': {
-                        'nr-DL-PRS-ResourceSetList-r16': [resource_set]
-                    },
-
-                    'prs-OnlyTP-r16': 'true'
-                })
-
-            first_cfg = used_cfgs[0]
-            EFFECTIVE_NUM_RB = _effective_prs_bandwidth_rb(first_cfg['NumRB'])
-            AssistanceDataDLTDOA = {
-                'nr-DL-PRS-AssistanceData-r16': {
-                    'nr-DL-PRS-ReferenceInfo-r16': {
-                        'dl-PRS-ID-r16': reference_id,
-                        'nr-DL-PRS-ResourceID-List-r16': [0]
-                    },
-
-                    'nr-DL-PRS-AssistanceDataList-r16': [
-                        {
-                            'nr-DL-PRS-PositioningFrequencyLayer-r16': {
-                                'dl-PRS-SubcarrierSpacing-r16': first_cfg.get('SCS', 'kHz15'),
-                                'dl-PRS-ResourceBandwidth-r16':
-                                    _prs_bandwidth(EFFECTIVE_NUM_RB),
-                                'dl-PRS-StartPRB-r16': first_cfg.get('StartPRB', 0),
-                                'dl-PRS-PointA-r16': first_cfg.get('PointA', cell_info['ARFCN']),
-                                'dl-PRS-CombSizeN-r16':
-                                    _prs_comb_size(first_cfg['CombSize']),
-                                'dl-PRS-CyclicPrefix-r16': 'normal'
-                            },
-                            'nr-DL-PRS-AssistanceDataPerFreq-r16': assistance_data_per_freq
-                        }
-                    ],
-                    'nr-SSB-Config-r16': ssb_configs
-                        
-                    
-                },
-
-                'nr-SelectedDL-PRS-IndexList-r16': [
-                    {
-                        'nr-SelectedDL-PRS-FrequencyLayerIndex-r16': 1,
-
-                        'nr-SelectedDL-PRS-IndexListPerFreq-r16': [
-                            {
-                                'nr-SelectedTRP-Index-r16': trp_index + 1,
-
-                                'dl-SelectedPRS-ResourceSetIndexList-r16': [
-                                    {
-                                        'nr-DL-SelectedPRS-ResourceSetIndex-r16': 1,
-
-                                        'dl-SelectedPRS-ResourceIndexList-r16': [
-                                            {
-                                                'nr-DL-SelectedPRS-ResourceIdIndex-r16': 1
-                                            }
-                                        ]
-                                    }
-                                ]
-                            }
-                            for trp_index in prs_configs
-                        ]
-                    }
-                ]
-            }
-
-            ResponseLPP_Message_body = (
-                "c1",
-                (
-                    "provideAssistanceData",
-                    {
-                        "criticalExtensions": (
-                            "c1",
-                            (
-                                "provideAssistanceData-r9",
-                                {
-                                    'nr-DL-TDOA-ProvideAssistanceData-r16':
-                                        AssistanceDataDLTDOA
-                                }
-                            )
-                        )
-                    }
-                )
-            )
-
-        case _:
-            log.logger_LPP.error(f"Unsupported method in generate_lpp_provide_assistance_data: {method}")
-            ResponseLPP_Message_body = generate_lpp_error("incorrectDataValue")
-
-    return ResponseLPP_Message_body
+    field, label = _PROVIDE_ASSISTANCE_FIELD[method]
+    assistance = _build_dl_prs_assistance_data(label, serving_pci, trp_entries)
+    return (
+        "c1",
+        (
+            "provideAssistanceData",
+            {"criticalExtensions": ("c1", ("provideAssistanceData-r9", {field: assistance}))}
+        )
+    )
 
 # GENERATE LPP REQUEST ASSISTANCE DATA FROM THE METHOD USED
 # Counterpart to generate_lpp_provide_assistance_data(): this is the UE/SUPL-client
