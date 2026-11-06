@@ -323,6 +323,10 @@ def TRPInformationRequest(nrppatransactionID,val, trp_ids=None):
     #TRP List is optional (TS 38.455), when omitted the gNB reports all its TRPs
     protocolIEs.append({'id': IEs_id.id_TRPInformationTypeListTRPReq.value, 'criticality': 'reject',
                         'value': ('TRPInformationTypeListTRPReq', value)})
+    if trp_ids:
+        trp_list = [{'tRP-ID': t} for t in trp_ids]
+        protocolIEs.append({'id': IEs_id.id_TRPList.value, 'criticality': 'ignore',
+                            'value': ('TRPList', trp_list)})
 
     nrppa_message = ('initiatingMessage', {
             'procedureCode': ProcedureCodeEP.id_tRPInformationExchange.value,
