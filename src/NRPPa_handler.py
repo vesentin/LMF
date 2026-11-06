@@ -134,7 +134,7 @@ def handlePositioningActivationResponse(body,nrppatransactionID):
             tRPMeasurementQuantities =  'uL-RTOA' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
             nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID,id_LMF_Measurement_ID,trpID,reportCharacteristics,tRPMeasurementQuantities ,timingReportingGranularityFactor, optional_fields)
         case 'nr-UL-AoA':
-            tRPMeasurementQuantities =  'uL-AoA'#	'gNB-RxTxTimeDiff' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
+            tRPMeasurementQuantities =  'uL-AoA' #	'gNB-RxTxTimeDiff' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
             nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID,id_LMF_Measurement_ID,trpID,reportCharacteristics,tRPMeasurementQuantities ,timingReportingGranularityFactor, optional_fields)
     return nrppa_message
 
@@ -514,23 +514,24 @@ def handlerNRPPa(nrppa_message_asn):
             try:
                 response = handleSuccessfulOutcome(body_message)
             except:
-                log.logger_NRPPa.error('Error in handling Successful NRPPa message')
+                log.logger_NRPPa.error('Error in handling Successful NRPPa message', exc_info=True)
                 response = {'error':"ERROR"}
 
             first_key = next(iter(response.keys()))
 
             match first_key:
                 case 'result':
-
+                    ResponseNRPPa_Message = {}
                     if response['result'] == "ERROR":
                         log.logger_NRPPa.error('Error computing the estimation')
                         ABORT_FLAG=True
-                    END_FLAG_LOCATION=True
-                    result=response['result']
+                    else:
+                        END_FLAG_LOCATION=True
+                        result=response['result']
                 case 'nrrpa_message':
                     ResponseNRPPa_Message=response['nrrpa_message']
                 case 'error':
-                    ResponseNRPPa_Message={'nrrpa_message', gen_nrppa.ErrorIndication(nrppatransactionID,('misc', 'unspecified' )) }
+                    ResponseNRPPa_Message=gen_nrppa.ErrorIndication(nrppatransactionID,('misc', 'unspecified' ))
                     ABORT_FLAG=True
                 case "none":
                     return "OK"                           
@@ -542,7 +543,7 @@ def handlerNRPPa(nrppa_message_asn):
                 ResponseNRPPa_Message={}
             except:
                 log.logger_NRPPa.error('Error in handling Unsuccessful NRPPa message')
-                ResponseNRPPa_Message={'nrrpa_message', gen_nrppa.ErrorIndication(nrppatransactionID,('misc', 'unspecified' )) }
+                ResponseNRPPa_Message=gen_nrppa.ErrorIndication(nrppatransactionID,('misc', 'unspecified' ))
             ABORT_FLAG=True
 
         case _:
