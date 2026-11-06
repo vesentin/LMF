@@ -321,8 +321,7 @@ def supl_server_loop():
 
                             # With a positioning method configured, the LMF continues the session
                             # with a Request Location Information; otherwise the SET ends it.
-                            method = getattr(config, 'SUPL_POS_METHOD', None)
-                            if method and lmf_instance is not None:
+                            method = requested_assistance_method(request_lpp_bytes) or getattr(config, 'SUPL_POS_METHOD', None)                            if method and lmf_instance is not None:
                                 request_bytes = generate_request_location_information(lmf_instance, request_lpp_bytes, method)
                                 conn.sendall(encode_supl_pos(session_id_value, request_bytes))
                                 log.logger_LMF_API.info(f"SUPL: requested location information ({method})")

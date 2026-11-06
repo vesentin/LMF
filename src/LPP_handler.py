@@ -467,6 +467,28 @@ def lpp_body_type(lpp_message_asn):
     body = lpp_message['lpp-MessageBody']
     return body[1][0] if body[0] == 'c1' else None
 
+ASSISTANCE_METHOD = {
+    'nr-DL-TDOA-RequestAssistanceData-r16': 'nr-DL-TDOA',
+    'nr-Multi-RTT-RequestAssistanceData-r16': 'nr-Multi-RTT',
+}
+
+
+def requested_assistance_method(lpp_message_asn):
+    decoded = decodeLPP(lpp_message_asn)
+    body = decoded.get('lpp-MessageBody')
+    if body is None:
+        return None
+    _, (body_type, body_value) = body
+    if body_type != 'requestAssistanceData':
+        return None
+    ext_type, ext_value = body_value['criticalExtensions']
+    if ext_type != 'c1':
+        return None
+    _, ies = ext_value
+    for field, method in ASSISTANCE_METHOD.items():
+        if field in ies:
+            return method
+    return None
 
 def generate_request_location_information(lmf_instance, request_lpp_asn, method, mode='UE-Assisted'):
     """

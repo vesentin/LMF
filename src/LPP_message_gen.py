@@ -528,50 +528,36 @@ def generate_lpp_provide_assistance_data(method, serving_gnb_conf=None, serving_
 # -> LMF direction (asking for assistance data), not the LMF -> UE response.
 # Per RequestAssistanceData-r9-IEs, every field is OPTIONAL, so a minimal,
 # spec-compliant request can omit almost everything and still be valid.
+AD_TYPE = {
+    'nr-DL-TDOA-RequestAssistanceData-r16': (3, 2),
+    'nr-Multi-RTT-RequestAssistanceData-r16': (2, 2),
+}
+
+
 def generate_lpp_request_assistance_data(method, phys_cell_id=None):
+    if method not in AD_TYPE:
+        log.logger_LPP.error(f"Unsupported method in generate_lpp_request_assistance_data: {method}")
+        return generate_lpp_error("incorrectDataValue")
 
-    match method:
+    bits = AD_TYPE[method]
+    method_request = {'nr-AdType-r16': bits}
+    if phys_cell_id is not None:
+        method_request['nr-PhysCellID-r16'] = phys_cell_id
 
-        case 'nr-DL-TDOA-RequestAssistanceData-r16':
+    RequestIEs = {method: method_request}
 
-            nr_dl_tdoa_request = {
-                # Bits: dl-prs (bit 0), posCalc (bit 1). (3, 2) = both requested.
-                'nr-AdType-r16': (3, 2)
-            }
-
-            if phys_cell_id is not None:
-                nr_dl_tdoa_request['nr-PhysCellID-r16'] = phys_cell_id
-
-            RequestIEs = {
-                'nr-DL-TDOA-RequestAssistanceData-r16': nr_dl_tdoa_request
-            }
-
-            RequestLPP_Message_body = (
-                "c1",
-                (
-                    "requestAssistanceData",
-                    {
-                        "criticalExtensions": (
-                            "c1",
-                            (
-                                "requestAssistanceData-r9",
-                                RequestIEs
-                            )
-                        )
-                    }
+    RequestLPP_Message_body = (
+        "c1",
+        (
+            "requestAssistanceData",
+            {
+                "criticalExtensions": (
+                    "c1",
+                    ("requestAssistanceData-r9", RequestIEs)
                 )
-            )
-
-        case _:
-
-            log.logger_LocAlg.error(
-                "INTERNAL ERROR Methods non valid "
-            )
-
-            RequestLPP_Message_body = generate_lpp_error(
-                "incorrectDataValue"
-            )
-
+            }
+        )
+    )
     return RequestLPP_Message_body
 
 # GENERATE LPP REQUEST LOCATION INFORMATION BASED ON METHOD, MODE

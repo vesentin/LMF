@@ -1,6 +1,8 @@
+import argparse
 import json
 import random
 import socket
+import sys
 
 from LPP_message_gen import (generate_LPP_MESSAGE, generate_lpp_request_assistance_data,
                              generate_lpp_provide_location_information, read_gnb_cell_info)
@@ -36,13 +38,26 @@ REQUESTED_METHODS = {
     'nr-Multi-RTT-RequestLocationInformation-r16': 'nr-Multi-RTT',
 }
 
+ASSISTANCE_FIELD = {
+    'dltdoa': 'nr-DL-TDOA-RequestAssistanceData-r16',
+    'multirtt': 'nr-Multi-RTT-RequestAssistanceData-r16',
+}
+
 transaction_id = random.randint(1, 200)
 sequence_number = 0
 
 session_id_value = {'setSessionID': build_set_session_id(session_id=transaction_id, client_name='oai-ue-sim')}
 
+parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+parser.add_argument("-m", "--method", choices=["dltdoa", "multirtt", "netinit"], default="netinit", help="Positioning method: dltdoa or multirtt or netinit")
+args = parser.parse_args()
+
+if args.method not in ASSISTANCE_FIELD:
+    sys.exit('Network-initiated mode is not supported yet')
+assistance_field = ASSISTANCE_FIELD[args.method]
+
 serving_pci = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['PhysCellID']
-body = generate_lpp_request_assistance_data('nr-DL-TDOA-RequestAssistanceData-r16', phys_cell_id=serving_pci)
+body = generate_lpp_request_assistance_data(assistance_field, phys_cell_id=serving_pci)
 full_msg = generate_LPP_MESSAGE(transaction_id, True, sequence_number, lpp_message_body=body)
 lpp_bytes = encodeLPP(full_msg)
 
