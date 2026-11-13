@@ -231,7 +231,7 @@ def handle_request_assistance_data(body):
                         log.logger_LPP.info(f'Requested assistance data for {items}')
                         BodyX= RequestAssistanceData[items]
                         for items2 in BodyX:
-                            print("Assistance data requested ", items2)
+                            logger_LPP.info(f"Assistance data requested ", items2)
                     case 'a-gnss-RequestAssistanceData':
                         log.logger_LPP.info(f'Requested assistance data for {items} method')
                         log.logger_LPP.warning("Not supported method at the moment")                    
@@ -343,7 +343,7 @@ def handle_provide_location_information(body):
                                 case 'nr-Multi-RTT-SignalMeasurementInformation-r16':
                                     
                                     RTT_List_Meas= BodyX[items2]['nr-Multi-RTT-MeasList-r16']
-                                    print("Number of RTT Measurement are: ", len(RTT_List_Meas))
+                                    log.logger_LPP_info(f"Number of RTT Measurement are: ", len(RTT_List_Meas))
                                     log.logger_LPP.debug(f'Number of RTT Measurement are: {len(RTT_List_Meas)}')
                                     # CALL FUNCTION TO COMPUTE THE ESTIMATION
                                     try:

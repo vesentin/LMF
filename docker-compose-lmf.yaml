@@ -9,6 +9,7 @@ services:
     # command: sleep 999999
     environment:
       - GNB_CONF_FILES=${GNB_CONF_FILES:-}
+      - LMF_LOG_LEVEL=${LMF_LOG_LEVEL:-INFO}
     expose:
       - "4321"
     ports:

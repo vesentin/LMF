@@ -1,4 +1,13 @@
 import logging
+import os
+
+log_level = os.environ.get('LMF_LOG_LEVEL', 'INFO').upper()
+
+num_level = getattr(logging, log_level, None)
+
+if not isinstance(num_level, int):
+    raise ValueError(f"Invalid log level: {log_level}")
+
 
 class CustomFormatter(logging.Formatter):
     """Logging colored formatter, adapted from https://stackoverflow.com/a/56944256/3638629"""
@@ -33,41 +42,41 @@ formatter = CustomFormatter(fmt)
 
 # logging for LMF API
 logger_LMF_API = logging.getLogger('LMF_API')
-logger_LMF_API.setLevel(logging.DEBUG) 
+logger_LMF_API.setLevel(num_level)
 console_handler_LMF_API = logging.StreamHandler() 
-console_handler_LMF_API.setLevel(logging.DEBUG)  
+console_handler_LMF_API.setLevel(num_level)  
 console_handler_LMF_API.setFormatter(formatter)
 logger_LMF_API.addHandler(console_handler_LMF_API)
 
 #logging for LMF istance
 logger_LMF_istance = logging.getLogger('LMF_istance')
-logger_LMF_istance.setLevel(logging.DEBUG)  
+logger_LMF_istance.setLevel(num_level)  
 console_handler_LMF_istance = logging.StreamHandler()  
-console_handler_LMF_istance.setLevel(logging.DEBUG)  
+console_handler_LMF_istance.setLevel(num_level)  
 console_handler_LMF_istance.setFormatter(formatter)
 logger_LMF_istance.addHandler(console_handler_LMF_istance)
 
 #logging for LPP
 logger_LPP = logging.getLogger('LPP')
-logger_LPP.setLevel(logging.DEBUG)  
+logger_LPP.setLevel(num_level)
 console_handler_LPP = logging.StreamHandler()  
-console_handler_LPP.setLevel(logging.DEBUG)  
+console_handler_LPP.setLevel(num_level)  
 console_handler_LPP.setFormatter(formatter)
 logger_LPP.addHandler(console_handler_LPP)
 
 #logging for NRPPa
 logger_NRPPa = logging.getLogger('NRPPa')
-logger_NRPPa.setLevel(logging.DEBUG) 
+logger_NRPPa.setLevel(num_level) 
 console_handler_NRPPa = logging.StreamHandler()  
-console_handler_NRPPa.setLevel(logging.DEBUG)  
+console_handler_NRPPa.setLevel(num_level)  
 console_handler_NRPPa.setFormatter(formatter)
 logger_NRPPa.addHandler(console_handler_NRPPa)
 
 #logging for Location Algo.
 logger_LocAlg = logging.getLogger('LOC-ALG')
-logger_LocAlg.setLevel(logging.DEBUG)  
+logger_LocAlg.setLevel(num_level)  
 console_handler_LocAlg = logging.StreamHandler()  
-console_handler_LocAlg.setLevel(logging.DEBUG)  
+console_handler_LocAlg.setLevel(num_level)  
 console_handler_LocAlg.setFormatter(formatter)
 logger_LocAlg.addHandler(console_handler_LocAlg)
 
