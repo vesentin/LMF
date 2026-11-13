@@ -5,7 +5,7 @@ import socket
 import sys
 
 from LPP_message_gen import (generate_LPP_MESSAGE, generate_lpp_request_assistance_data,
-                             generate_lpp_provide_location_information, read_gnb_cell_info)
+                             generate_lpp_provide_location_information, read_gnb_cell_info, generate_lpp_provide_capabilities, _channel_bandwidth_class)
 import config
 from LPP_handler import encodeLPP, decodeLPP
 from supl_message import (
@@ -28,10 +28,6 @@ UE_HOST = "127.0.0.1"
 UE_PORT = 65000
 UE_REPLY_TIMEOUT_S = 10
 
-# Positioning method the LMF requests after the assistance data (same setting as the server):
-# None = assistance data only, the client ends the session itself (original behaviour)
-POS_METHOD = getattr(config, 'SUPL_POS_METHOD', None)
-
 # Request Location Information field -> method name used by generate_lpp_provide_location_information
 REQUESTED_METHODS = {
     'nr-DL-TDOA-RequestLocationInformation-r16': 'nr-DL-TDOA',
@@ -52,14 +48,18 @@ parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFo
 parser.add_argument("-m", "--method", choices=["dltdoa", "multirtt", "netinit"], default="netinit", help="Positioning method: dltdoa or multirtt or netinit")
 args = parser.parse_args()
 
-if args.method not in ASSISTANCE_FIELD:
-    sys.exit('Network-initiated mode is not supported yet')
-assistance_field = ASSISTANCE_FIELD[args.method]
+numerology = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['SCS']
+n_prbs = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['dl_carrier_bandwidth']
+dl_band = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['dl_frequency_band']
 
-serving_pci = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['PhysCellID']
-body = generate_lpp_request_assistance_data(assistance_field, phys_cell_id=serving_pci)
-full_msg = generate_LPP_MESSAGE(transaction_id, True, sequence_number, lpp_message_body=body)
-lpp_bytes = encodeLPP(full_msg)
+if args.method=='netinit':
+    lpp_bytes = None
+else:
+    assistance_field = ASSISTANCE_FIELD[args.method]
+    serving_pci = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['PhysCellID']
+    body = generate_lpp_request_assistance_data(assistance_field, phys_cell_id=serving_pci)
+    full_msg = generate_LPP_MESSAGE(transaction_id, True, sequence_number, lpp_message_body=body)
+    lpp_bytes = encodeLPP(full_msg)
 
 
 def lpp_from_supl_pos(msg_value):
@@ -93,11 +93,16 @@ def answer_request_location_information(lpp_request, decoded):
                                  lpp_message_body=generate_lpp_provide_location_information(method, report))
     return encodeLPP(reply)
 
+REQUEST_TO_PROVIDE = {
+            'nr-Multi-RTT-RequestCapabilities-r16':'nr-Multi-RTT-ProvideCapabilities-r16',
+            'nr-DL-TDOA-RequestCapabilities-r16': 'nr-DL-TDOA-ProvideCapabilities-r16'
+}
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
     client_sock.connect((HOST, PORT))
-
-    state = 'START'
+    if args.method=='netinit':
+        state = 'WAIT_INIT'
+    else: state = 'START'
     while state != 'DONE':
 
         if state == 'START':
@@ -114,6 +119,19 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
                 print(f"ERROR: expected SUPLRESPONSE, got {msg_type}. Aborting session.")
                 state = 'DONE'
 
+        elif state == 'WAIT_INIT':
+             msg_type, msg_value, slp_session_id_value = recv_ulp_pdu(client_sock)
+             print(f"Received: {msg_type}")
+
+             if msg_type == 'SUPLINIT':
+                 print(f"Network-initiated mode has started")
+                 session_id_value = dict(slp_session_id_value)
+                 session_id_value['setSessionID'] =  build_set_session_id(session_id=transaction_id, client_name='oai-ue-sim')
+                 state = 'POS_INIT'
+             else:
+                 print(f"ERROR: expected SUPLINIT, got {msg_type}. Aborting session.")
+                 state = 'END'
+
         elif state == 'POS_INIT':
             request_pdu = encode_supl_pos_init(session_id_value, lpp_bytes)
             client_sock.sendall(request_pdu)
@@ -123,11 +141,28 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
             print(f"Received: {msg_type}")
 
             if msg_type == 'SUPLPOS':
+                provide_fields=[]
                 response_lpp_bytes = lpp_from_supl_pos(msg_value)
                 print(f"Embedded LPP message: {len(response_lpp_bytes)} bytes")
-                ue_exchange(response_lpp_bytes)
-                # with a positioning method configured, the LMF continues the session
-                state = 'POSITIONING' if POS_METHOD else 'END'
+                decoded = decodeLPP(response_lpp_bytes)
+                body_type = decoded['lpp-MessageBody'][1][0] if 'lpp-MessageBody' in decoded else None
+                print(f"Embedded LPP message: {body_type or 'acknowledgement only'}")
+                if body_type== 'requestCapabilities':
+                    requested = decoded['lpp-MessageBody'][1][1]['criticalExtensions'][1][1]
+                    for request_field, provide in REQUEST_TO_PROVIDE.items():
+                        if request_field in requested:
+                            provide_fields.append(provide)
+                    provide_capabilities = generate_lpp_provide_capabilities(provide_fields, dl_band, _channel_bandwidth_class(n_prbs, numerology))
+                    transaction_number = decoded['transactionID']['transactionNumber']
+                    sequence_number += 1
+                    provide_message=generate_LPP_MESSAGE(transaction_number, True, sequence_number, provide_capabilities)
+                    provide_bytes=encodeLPP(provide_message)
+                    client_sock.sendall(encode_supl_pos(session_id_value, provide_bytes))
+                    state = 'POSITIONING'
+                else: 
+                   ue_exchange(response_lpp_bytes)
+                   # with a positioning method configured, the LMF continues the session
+                   state = 'POSITIONING' 
             else:
                 print(f"ERROR: expected SUPLPOS, got {msg_type}. Aborting session.")
                 state = 'END'
@@ -152,6 +187,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
                     else:
                         client_sock.sendall(encode_supl_pos(session_id_value, reply))
                         print(f"Sent SUPLPOS with Provide Location Information ({len(reply)} bytes)")
+                elif body_type == 'provideAssistanceData':
+                    ue_exchange(lpp_in)
+                    state = 'POSITIONING'
             else:
                 print(f"Unexpected SUPL message {msg_type}, ending session.")
                 state = 'END'
