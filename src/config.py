@@ -96,7 +96,9 @@ GNB_CONF_PATHS = [os.path.join(GNB_CONF_DIR, f) for f in GNB_CONF_FILES]
 #Positioning method the LMF requests over SUPL after the assistance data
 #'nr-DL-TDOA', 'nr-Multi-RTT', or None (default)
 
-SUPL_POS_METHOD = 'nr-DL-TDOA'
+SUPL_POS_METHOD = None
+
+SUPL_METHOD_PREFERENCE = ['nr-Multi-RTT', 'nr-DL-TDOA']
 
 # Network-based method started directly by a determine-location request, skipping the LPP
 # capability exchange over NAS: 'nr-Multi-RTT', 'nr-UL-TDOA', or None (LPP capabilities first).

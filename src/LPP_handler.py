@@ -5,7 +5,10 @@ import lmf_instance as lmf
 import trp_table
 import LPP_message_gen as lpp_gen
 import NRPPa_message_gen as nrppa_gen
-import NRPPa_handler 
+import NRPPa_handler
+import random 
+import time
+import config 
 from HandleLocation import *
 
 def encodeLPP(lpp_message):
@@ -42,7 +45,7 @@ def extractPosModeSupported(mode_received,otdoa=False):
                 supported_modes.append(mode[i])
 
     else:
-        bin_mode = format(mode_received[0], '08b')
+        bin_mode = format(mode_received[0], f'0{mode_received[1]}b')
         supported_modes = []
         mode=['Standalone','UE-Based','UE-Assisted']
         for i in range(len(bin_mode)):
@@ -205,6 +208,15 @@ def handle_provide_capabilities(body):
         log.logger_LPP.info(i)
     return mode_method_supported
 
+def build_assistance_data(request_field, serving_pci=None):
+
+    if not trp_table.is_fresh():
+        lmf.query_trp_information()
+    trp_entries = {e.gnb_index: e for e in trp_table.snapshot() if e.gnb_index is not None}
+    result = lpp_gen.generate_lpp_provide_assistance_data(request_field, serving_pci, trp_entries=trp_entries)
+    log.logger_LPP.debug(f'Assistance data provided: {result}')
+
+    return result
 
 # HANDLER OF REQUEST ASSISTANCE DATA
 def handle_request_assistance_data(body):
@@ -243,15 +255,8 @@ def handle_request_assistance_data(body):
                         BodyX= RequestAssistanceData[items]
                         for items2 in BodyX:
                             log.logger_LPP.debug(f'Assistance data requested: {items2}')
+                        result=build_assistance_data(items, serving_pci=BodyX.get('nr-PhysCellID-r16'))
 
-                        # On-demand TRP discovery: query the gNBs over NRPPa if the TRP table is
-                        # empty, stale or too old; on failure the .conf values are used instead
-                        if not trp_table.is_fresh():
-                            lmf.query_trp_information()
-                        trp_entries = {e.gnb_index: e for e in trp_table.snapshot() if e.gnb_index is not None}
-                        result = lpp_gen.generate_lpp_provide_assistance_data(
-                            items, serving_pci=BodyX.get('nr-PhysCellID-r16'), trp_entries=trp_entries)
-                        log.logger_LPP.debug(f'Assistance data provided: {result}')                         
                     case 'nr-DL-AoD-RequestAssistanceData-r16':
                         log.logger_LPP.info(f'Requested assistance data for {items} method')
                         BodyX= RequestAssistanceData[items]
@@ -437,6 +442,21 @@ def handle_abort(body):
     result= 'abort'
     return result
 
+def create_lpp_session(methods_preference):
+    transaction_number = random.randint(0, config.TRP_TXN_MIN - 1)
+
+    while transaction_number in lmf.LMF_COMPUTING_DB.keys():
+        # If I have used all transaction_numbers, wait for 10 seconds
+        if len(lmf.LMF_COMPUTING_DB) >= config.TRP_TXN_MIN:
+            time.sleep(10)
+        transaction_number = random.randint(0, config.TRP_TXN_MIN - 1)
+    jdata = {
+        'correlationID': f'supl-session-{transaction_number}',
+        'locationQoS': {'responseTime': 'LOW_DELAY', 'hAccuracy': 10, 'verticalRequested': False},
+        'supi': 'unknown-set'
+    }
+    lmf.Lmf().create(jdata, transaction_number, methods_preference)
+    return lmf.Lmf().get(transaction_number)
 
 def ensure_session_for_lpp(lpp_message_asn, default_method_preference=None):
     """
@@ -747,6 +767,5 @@ def handleLPP(lpp_message_asn):
         if response_bytes is None:
             ResponseLPP_Message_body = lpp_gen.generate_lpp_error("undefined")
             LPP_MESSAGE = lpp_gen.generate_LPP__with_ACK(transaction_idR['transactionNumber'], endTransaction, lmf_instance.sequence_number, ack_sequence_number, ResponseLPP_Message_body)
-            response_bytes = encodeLPP(LPP_MESSAGE)  # CHANGED
-        # CHANGED: removed lmf.send_message(...) call here -- caller sends it now
-        return response_bytes, lmf_instance  # CHANGED: was "return 'OK'"
+            response_bytes = encodeLPP(LPP_MESSAGE)
+        return response_bytes, lmf_instance

@@ -103,24 +103,26 @@ def build_supl_start():
         'locationId': build_default_location_id(),
     }
 
-
 def build_supl_pos_init(lpp_message_bytes):
     """
     Builds a minimal SUPLPOSINIT value (SUPL-POS-INIT.SUPLPOSINIT), which
     both initiates a SUPL session and carries a first LPP message, embedded
-    via the optional 'suplpos' field (a full nested SUPLPOS structure).
+    via the optional 'suplpos' field (a full nested SUPLPOS structure), 
+    if the procedure is SET-initiated, otherwise no 'suplopos' is included.
 
     Mandatory fields: sETCapabilities, locationId.
     Optional fields used: suplpos (carrying the LPP payload).
     Optional fields omitted: requestedAssistData (GNSS-specific, not
     relevant to NR DL-TDoA), position, ver, version-2 extension.
     """
-    return {
+    pos_init = {
         'sETCapabilities': build_default_set_capabilities(),
         'locationId': build_default_location_id(),
-        'suplpos': build_supl_pos_with_lpp(lpp_message_bytes),
-    }
+    }    
+    if lpp_message_bytes is not None:
+       pos_init['suplpos'] = build_supl_pos_with_lpp(lpp_message_bytes)
 
+    return pos_init
 
 def build_supl_response(pos_method='oTDOA'):
     """
@@ -137,6 +139,17 @@ def build_supl_response(pos_method='oTDOA'):
         'posMethod': pos_method,
     }
 
+def build_supl_init(pos_method='oTDOA'):
+    """
+    Builds a minimal SUPLINIT value. 
+    Mandatory fields: posMethod and sLPMode.
+
+    Same limitation as the rest due to the ULP version.
+    """
+    return {
+        'posMethod': pos_method,
+        'sLPMode': 'proxy',
+    }
 
 def build_supl_end():
     """
@@ -161,6 +174,7 @@ ULP_MESSAGE_TYPES = {
     'SUPLPOSINIT': 'msSUPLPOSINIT',
     'SUPLPOS': 'msSUPLPOS',
     'SUPLEND': 'msSUPLEND',
+    'SUPLINIT': 'msSUPLINIT',
 }
 
 
@@ -317,6 +331,9 @@ def encode_supl_start(session_id_value):
     message_value = build_supl_start()
     return _encode_ulp_pdu(session_id_value, 'SUPLSTART', message_value)
 
+def encode_supl_init(session_id_value, pos_method='oTDOA'):
+    message_value = build_supl_init(pos_method)
+    return _encode_ulp_pdu(session_id_value, 'SUPLINIT', message_value)
 
 def encode_supl_response(session_id_value, pos_method='oTDOA'):
     message_value = build_supl_response(pos_method)

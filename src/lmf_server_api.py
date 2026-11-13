@@ -15,13 +15,14 @@ import dataclasses
 
 import socket
 from supl_message import (build_slp_session_id, encode_supl_response, encode_supl_pos,
-                          encode_supl_end, recv_ulp_pdu)
+                          encode_supl_end, encode_supl_init, recv_ulp_pdu)
 
 active_requests = dict()
 
 app = Flask(__name__)
 
-
+waiting_conn = None
+waiting_lock = threading.Lock()
 
 def handle_multipart_related(headerCont, msg):
     try:
@@ -166,9 +167,6 @@ def handle_http_notifyN2():
         log.logger_LMF_API.error(f'ERROR in handle_http_notifyN2-> {err}')
         return "", 501
 
-
-
-
 @app.route('/nlmf-loc/v1/determine-location', methods=['POST'])
 def hande_http_determine_location():
     
@@ -184,8 +182,7 @@ def hande_http_determine_location():
     except Exception as err:
         log.logger_LMF_API.error('ERROR -> {err}')
         exit()
-        
-    
+
     ResultJson = handle_QoS(jdata)
 
     if ResultJson == "ERROR":
@@ -283,6 +280,20 @@ def hande_http_cipher_key_data():
     #TODO IN FUTURE VERSION
     return "",500
 
+# Network Initiated SUPL exchange 
+
+@app.route('/lmf/supl-netinit', methods=['POST'])
+def handle_supl_netinit():
+    with waiting_lock:
+        conn = waiting_conn
+        if conn is None:
+            return "no SUPL client waiting", 409
+        my_slp_session_id = build_slp_session_id(session_id_bytes=os.urandom(4), ip_bytes=socket.inet_aton(config.LMF_PUBLIC_IP))
+        session_id_value = {'slpSessionID': my_slp_session_id}
+        conn.sendall(encode_supl_init(session_id_value))
+        return "", 204
+
+METHOD_TO_ASSISTANCE_FIELD = {v: k for k, v in ASSISTANCE_METHOD.items()}
 
 SUPL_HOST = "0.0.0.0"
 SUPL_PORT = 65001  # or pull from config, e.g. config.SUPL_PORT
@@ -290,6 +301,7 @@ SUPL_PORT = 65001  # or pull from config, e.g. config.SUPL_PORT
 SUPL_END_ON = ('provideLocationInformation', 'abort', 'error')
 
 def supl_server_loop():
+    global waiting_conn
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
         server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server_sock.bind((SUPL_HOST, SUPL_PORT))
@@ -298,6 +310,8 @@ def supl_server_loop():
 
         while True:
             conn, addr = server_sock.accept()
+            with waiting_lock:
+                waiting_conn = conn
             try:
                 with conn:
                     log.logger_LMF_API.info(f"SUPL connection from {addr}")
@@ -307,24 +321,36 @@ def supl_server_loop():
                         msg_type, msg_value, session_id_value = recv_ulp_pdu(conn)
 
                         if msg_type == 'SUPLSTART':
+                            with waiting_lock:
+                                waiting_conn = None
                             my_slp_session_id = build_slp_session_id(session_id_bytes=os.urandom(4), ip_bytes = socket.inet_aton(config.LMF_PUBLIC_IP))
                             session_id_value = dict(session_id_value)
                             session_id_value['slpSessionID'] = my_slp_session_id
                             conn.sendall(encode_supl_response(session_id_value))
 
                         elif msg_type == 'SUPLPOSINIT':
-                            request_lpp_bytes = msg_value['suplpos']['posPayLoad'][1]['lPPPayload'][0]
-                            ensure_session_for_lpp(request_lpp_bytes)
-                            response_bytes, lmf_instance = handleLPP(request_lpp_bytes)
-                            if response_bytes is not None:
-                                conn.sendall(encode_supl_pos(session_id_value, response_bytes))
+                            if 'suplpos' in msg_value:
+                                request_lpp_bytes = msg_value['suplpos']['posPayLoad'][1]['lPPPayload'][0]
+                                ensure_session_for_lpp(request_lpp_bytes)
+                                response_bytes, lmf_instance = handleLPP(request_lpp_bytes)
+                                if response_bytes is not None:
+                                    conn.sendall(encode_supl_pos(session_id_value, response_bytes))
 
-                            # With a positioning method configured, the LMF continues the session
-                            # with a Request Location Information; otherwise the SET ends it.
-                            method = requested_assistance_method(request_lpp_bytes) or getattr(config, 'SUPL_POS_METHOD', None)                            if method and lmf_instance is not None:
-                                request_bytes = generate_request_location_information(lmf_instance, request_lpp_bytes, method)
+                                # With a positioning method configured, the LMF continues the session
+                                # with a Request Location Information; otherwise the SET ends it.
+                                method = requested_assistance_method(request_lpp_bytes) or getattr(config, 'SUPL_POS_METHOD', None)                            
+                                if method and lmf_instance is not None:
+                                    request_bytes = generate_request_location_information(lmf_instance, request_lpp_bytes, method)
+                                    conn.sendall(encode_supl_pos(session_id_value, request_bytes))
+                                    log.logger_LMF_API.info(f"SUPL: requested location information ({method})")
+                            else:
+                                request_fields = [REQUEST_METHOD[m] for m in config.SUPL_METHOD_PREFERENCE]
+                                lmf_instance = create_lpp_session(config.SUPL_METHOD_PREFERENCE)
+                                request_capabilities = generate_lpp_request_capabilities(request_fields)
+                                request_message = generate_LPP_MESSAGE(lmf_instance.transaction_number, False, lmf_instance.sequence_number, request_capabilities)
+                                request_bytes = encodeLPP(request_message)
                                 conn.sendall(encode_supl_pos(session_id_value, request_bytes))
-                                log.logger_LMF_API.info(f"SUPL: requested location information ({method})")
+                                log.logger_LMF_API.info("SUPL: requested capabilities (network-initiated)")
 
                         elif msg_type == 'SUPLPOS':
                             # LPP from the SET: Provide Location Information, acknowledgements, errors
@@ -334,6 +360,14 @@ def supl_server_loop():
                             log.logger_LMF_API.info(f"SUPL POS from SET: {body_type or 'acknowledgement'}")
                             response_bytes, lmf_instance = handleLPP(lpp_bytes)
                             if response_bytes is not None:
+                                if body_type == 'provideCapabilities':
+                                    method_field = METHOD_TO_ASSISTANCE_FIELD.get(lmf_instance.mode_method['method'])
+                                    if method_field is not None:
+                                        provide_assistance_data = build_assistance_data(method_field)
+                                        lmf_instance.sequence_number += 1
+                                        provide_assistance_message = generate_LPP_MESSAGE(lmf_instance.transaction_number, False, lmf_instance.sequence_number, provide_assistance_data)
+                                        provide_bytes = encodeLPP(provide_assistance_message)
+                                        conn.sendall(encode_supl_pos(session_id_value, provide_bytes))
                                 conn.sendall(encode_supl_pos(session_id_value, response_bytes))
                             if body_type in SUPL_END_ON:
                                 conn.sendall(encode_supl_end(session_id_value))
@@ -351,6 +385,9 @@ def supl_server_loop():
                 # A single bad/crashed client should never take down the
                 # whole SUPL listener -- log it and go back to accept().
                 log.logger_LMF_API.error(f"SUPL session error: {e}")
+            finally:
+               with waiting_lock:
+                   waiting_conn = None
 
 if __name__ == '__main__':
     threading.Thread(target=supl_server_loop, daemon=True).start()

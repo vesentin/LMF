@@ -15,6 +15,95 @@ def generate_lpp_error(type):
     Error= ("c1", ( "error", ("error-r9", {'commonIEsError': {'errorCause': type}} )))
     return Error
 
+REQUEST_METHOD = {
+     'nr-Multi-RTT': 'nr-Multi-RTT-RequestCapabilities-r16',
+     'nr-DL-TDOA': 'nr-DL-TDOA-RequestCapabilities-r16',
+}
+
+def _prs_resources_capability(band):
+    return {
+        'maxNrOfDL-PRS-ResourceSetPerTrpPerFrequencyLayer-r16': 1,
+        'maxNrOfTRP-AcrossFreqs-r16': 'n4',
+        'maxNrOfPosLayer-r16': 1,
+        'dl-PRS-ResourcesCapabilityBandList-r16': [{
+            'freqBandIndicatorNR-r16': band,
+            'maxNrOfDL-PRS-ResourcesPerResourceSet-r16': 'n8',
+            'maxNrOfDL-PRS-ResourcesPerPositioningFrequencylayer-r16': 'n24',
+        }],
+        'dl-PRS-ResourcesBandCombinationList-r16': [{
+            'bandList-r16': [band],
+            'maxNrOfDL-PRS-ResourcesAcrossAllFL-TRP-ResourceSet-r16': ('fr1-Only-r16', 'n24'),
+        }]
+           }
+
+def _prs_qcl_processing_capability(band):
+    return {
+        'dl-PRS-QCL-ProcessingCapabilityBandList-r16':
+            [{
+                'freqBandIndicatorNR-r16': band,
+            }]
+    }
+
+def _prs_processing_capability(band, bandwidth):
+    return {
+        'prs-ProcessingCapabilityBandList-r16':
+            [{
+                 'freqBandIndicatorNR-r16': band,
+                 'supportedBandwidthPRS-r16': ('fr1', bandwidth),
+                 'dl-PRS-BufferType-r16': 'type1',
+                 'durationOfPRS-Processing-r16': {'durationOfPRS-ProcessingSymbols-r16': 'n4', 'durationOfPRS-ProcessingSymbolsInEveryTms-r16': 'n8'},
+                 'maxNumOfDL-PRS-ResProcessedPerSlot-r16': {}
+            }],
+        'maxSupportedFreqLayers-r16':1
+    }
+
+def _multi_rtt_capabilities(band, bandwidth):
+    return {
+        'nr-Multi-RTT-PRS-Capability-r16': _prs_resources_capability(band),
+        'nr-Multi-RTT-MeasurementCapability-r16': {},
+        'nr-DL-PRS-QCL-ProcessingCapability-r16': _prs_qcl_processing_capability(band),
+        'nr-DL-PRS-ProcessingCapability-r16': _prs_processing_capability(band, bandwidth),
+        'nr-UL-SRS-Capability-r16': {
+            'srs-CapabilityBandList-r16': [{'freqBandIndicatorNR-r16': band}]
+        }
+    }
+
+
+POSITIONING_MODES = {
+    'standalone': (4,3),
+    'ue-based': (2,3),
+    'ue-assisted': (1,3),
+}
+
+def _dl_tdoa_capabilities(band, bandwidth, mode='ue-assisted'):
+    pos_mode = POSITIONING_MODES[mode]
+    return {
+        'nr-DL-TDOA-Mode-r16': {
+            'posModes': pos_mode,
+        },
+        'nr-DL-TDOA-PRS-Capability-r16': _prs_resources_capability(band),
+        'nr-DL-TDOA-MeasurementCapability-r16': {
+            'dl-RSTD-MeasurementPerPairOfTRP-FR1-r16':1,
+            'dl-RSTD-MeasurementPerPairOfTRP-FR2-r16':1,
+        },
+        'nr-DL-PRS-QCL-ProcessingCapability-r16': _prs_qcl_processing_capability(band),
+        'nr-DL-PRS-ProcessingCapability-r16': _prs_processing_capability(band, bandwidth)
+    }
+
+def generate_lpp_provide_capabilities(methods, band, bandwidth, mode='ue-assisted'):
+
+    ies={}
+    for item in methods:
+        if item=='nr-Multi-RTT-ProvideCapabilities-r16':
+            ies[item]= _multi_rtt_capabilities(band, bandwidth)
+        elif item=='nr-DL-TDOA-ProvideCapabilities-r16':
+            ies[item]= _dl_tdoa_capabilities(band, bandwidth, mode)
+        else:
+            log.logger_LPP.error(f"Unsupported method in generate_lpp_provide_capabilities: {item}")
+            return generate_lpp_error("incorrectDataValue")
+
+    return ("c1", ("provideCapabilities", {"criticalExtensions": ("c1", ("provideCapabilities-r9", ies))}))
+
 # GENERATE LPP REQUEST CAPABILITIES FROM THE METHODS
 def generate_lpp_request_capabilities(methods):
 
@@ -108,24 +197,25 @@ def read_gnb_cell_info(path):
     """
     Extract PhysCellID, ARFCN (dl_absoluteFrequencyPointA), SCS
     (dl_subcarrierSpacing), and cell identity (PLMN, NR cell identity,
-    tracking area code) directly from a real OAI gNB .conf file -- avoids
+    tracking area code) directly from OAI gNB .conf file -- avoids
     duplicating these into the separate UE-facing prs.conf.
 
     Comments (#, //, /* */) are stripped before scanning, so a commented-out
     line cannot be mistaken for the real value.
 
     nr_cell_identity defaults to 0 with a warning if nr_cellid is absent
-    (some confs, e.g. band 78, don't set it).
     """
     with open(path) as f:
         text = f.read()
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
     text = re.sub(r'(?m)(^|\s)(#|//).*$', r'\1', text)
 
-    def find_int(key, default=None):
+    _NO_DEFAULT = object()
+
+    def find_int(key, default=_NO_DEFAULT):
         m = re.search(rf"\b{key}\s*=\s*(0[xX][0-9a-fA-F]+|-?\d+)[lL]?\s*[;,]", text)
         if not m:
-            if default is None:
+            if default is _NO_DEFAULT:
                 raise ValueError(f"{key} not found in {path}")
             import warnings
             warnings.warn(f"{key} not found in {path}; using {default}")
@@ -154,8 +244,29 @@ def read_gnb_cell_info(path):
         'nr_cell_identity': find_int('nr_cellid', default=0),
         'tracking_area_code': find_int('tracking_area_code'),
         'gnb_id': find_int('gNB_ID'),
-        'SSB_ARFCN': find_int('absoluteFrequencySSB')
+        'SSB_ARFCN': find_int('absoluteFrequencySSB'),
+        'dl_frequency_band': find_int('dl_frequencyBand', default=None),
+        'dl_carrier_bandwidth': find_int('dl_carrierBandwidth', default=None)
     }
+
+FR1_BANDWIDTH_CLASSES = [
+    (5, 'mhz5'),
+    (10, 'mhz10'),
+    (20, 'mhz20'),
+    (40, 'mhz40'),
+    (50, 'mhz50'),
+    (80, 'mhz80'),
+    (100, 'mhz100'),
+]
+
+def _channel_bandwidth_class(n_prbs, numerology):
+
+    scs = 15*(2**numerology)
+    occupied_bandwidth_mhz = (n_prbs * 12 * scs)/1000
+    for bandwidth_mhz, asn1_class in FR1_BANDWIDTH_CLASSES:
+       if occupied_bandwidth_mhz <= bandwidth_mhz:
+           return asn1_class
+    raise ValueError(f"No supported FR1 channel bandwidth found for {occupied_bandwidth_mhz} MHz")
 
 def neighbouring_gnb_indices(serving_gnb_conf):
     """
@@ -668,11 +779,11 @@ def generate_lpp_request_location_request(method,mode,configuration):
 
 
 # FUNCTION TO GENERATE THE WHOLE LPP MESSAGE FROM THE MAIN VALUE
-def generate_LPP_MESSAGE(transaction_number, end_transaction, sequence_number, lpp_message_body=None):
+def generate_LPP_MESSAGE(transaction_number, end_transaction, sequence_number, lpp_message_body=None, initiator='locationServer'):
     if lpp_message_body==None:
         lpp_msg = {
             "transactionID": {
-                "initiator": "locationServer",
+                "initiator": initiator,
                 "transactionNumber": transaction_number % 255 
             },
             'acknowledgement':{'ackRequested':True},
@@ -682,7 +793,7 @@ def generate_LPP_MESSAGE(transaction_number, end_transaction, sequence_number, l
     else:
         lpp_msg = {
             "transactionID": {
-                "initiator": "locationServer",
+                "initiator": initiator,
                 "transactionNumber": transaction_number % 255 
             },
             'acknowledgement':{'ackRequested':True},
