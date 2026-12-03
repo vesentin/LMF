@@ -4,11 +4,13 @@ import time
 import custom_log as log
 import math
 import config
-
+from trace_positions import trp_positions_at
 
 
 SPEED_OF_LIGHT = 299792458.0
-
+EARTH_RADIUS_M = 6378137.0
+WGS84_A = 6378137.0
+WGS84_F = 1 / 298.257223563
 
 def trp_positions_from_config(gnb_pos):
     """config.gNBPos ([{'x','y'[,'z']}], in gNB index order = dl-PRS-ID) -> {dl-PRS-ID: np.array([x,y,z])}."""
@@ -62,14 +64,61 @@ def solve_tdoa(rstd_s, reference_id, trp_pos, constraint=('plane', 0.0), x0=None
     rms = float(np.sqrt(np.mean((meas - (d_k - np.linalg.norm(p_ref - x))) ** 2)))
     return x, rms, it
 
+def solve_rtt(rtt_s, trp_pos, constraint=None, x0=None, max_iter=50, tol=1e-4):
+    """
+    Least-squares UE position from RTT measurements (Gauss-Newton).
 
-def TDOA_positioning_algorithm(rstd_s, reference_id):
+    rtt_s:      {TRP id: round-trip time in seconds}
+    trp_pos:    {TRP id: np.array([x, y, z])}, metres, all in the same Cartesian frame
+    constraint: None, ('plane', z0) or ('sphere', r0), as in solve_tdoa
+
+    Residual for TRP k: c*RTT_k/2 - ||p_k - x||.
+    Returns (x, rms_residual_m, iterations).
+    """
+    ids = sorted(k for k in rtt_s if k in trp_pos)
+    needed = 3 if constraint is not None else 4
+    if len(ids) < needed:
+        raise ValueError(f"need RTTs from at least {needed} TRPs with known positions, got {ids}")
+    P = np.array([trp_pos[k] for k in ids])
+    meas = SPEED_OF_LIGHT * np.array([rtt_s[k] for k in ids]) / 2
+
+    if x0 is None:
+        centroid = np.mean(P, axis=0)
+        if constraint is None:
+            x0 = centroid
+        elif constraint[0] == 'plane':
+            x0 = np.array([centroid[0], centroid[1], constraint[1]])
+        else:
+            x0 = constraint[1] * centroid / np.linalg.norm(centroid)
+    x = np.array(x0, dtype=float)
+
+    for it in range(1, max_iter + 1):
+        d = np.linalg.norm(P - x, axis=1)
+        res = meas - d
+        J = (x - P) / d[:, None]
+        if constraint is not None:
+            kind, value = constraint
+            if kind == 'plane':
+                c_res, c_jac = value - x[2], np.array([0.0, 0.0, 1.0])
+            else:
+                c_res, c_jac = value - np.linalg.norm(x), x / np.linalg.norm(x)
+            J = np.vstack([J, c_jac])
+            res = np.append(res, c_res)
+        dx = np.linalg.lstsq(J, res, rcond=None)[0]
+        x = x + dx
+        if np.linalg.norm(dx) < tol:
+            break
+
+    rms = float(np.sqrt(np.mean((meas - np.linalg.norm(P - x, axis=1)) ** 2)))
+    return x, rms, it
+
+def TDOA_positioning_algorithm(rstd_s, reference_id, elapsed_s):
     """Terrestrial TDoA: TRP positions from config.gNBPos, UE height from config.UE_HEIGHT_M (default 0)."""
     log.logger_LocAlg.info("Positioning algorithm: TDOA")
-    trp_pos = trp_positions_from_config(config.gNBPos)
     try:
+        trp_pos = trp_positions_at(elapsed_s)
         x, rms, iterations = solve_tdoa(rstd_s, reference_id, trp_pos,
-                                        constraint=('plane', getattr(config, 'UE_HEIGHT_M', 0.0)))
+                                        constraint=('sphere', 6378137.0))
     except Exception as e:
         log.logger_LocAlg.error(f'Error in TDOA least squares: {e!r}', exc_info=True)
         return {}
@@ -78,7 +127,7 @@ def TDOA_positioning_algorithm(rstd_s, reference_id):
 
     formatted_timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     try:
-        lat, lon = cartesian_to_gps(x[0], x[1], x[2])
+        lat, lon, h = ecef_to_geodetic(x[0], x[1], x[2])
     except Exception as e:
         log.logger_LocAlg.error(f'Error in converting cartesian to gps with error: {e}')
         return {}
@@ -87,92 +136,44 @@ def TDOA_positioning_algorithm(rstd_s, reference_id):
     log.logger_LocAlg.info(f"Result of the estimation: {result}")
     return result
 
-def RTT_positioning_algorithm(value):
+def RTT_positioning_algorithm(rtt_s, elapsed_s):
+    """
+    Multi-RTT: rtt_s = {gNB index (= dl-PRS-ID): RTT in seconds}, TRP positions at elapsed_s.
+    With 3 RTTs the UE is constrained to the Earth sphere; with 4 or more the height is estimated.
+    """
     log.logger_LocAlg.info("Positioning algorithm: RTT")
-    speedofLigth = 299792458
-
-    rtt_dist=[i * speedofLigth for i in value]
-    log.logger_LocAlg.debug(f"INPUT are: rtt_dist: {rtt_dist}")
-    gNBPos= config.gNBPos
-    
-    XR2, YR2 = [], []
-
-    for pos in gNBPos:
-        XR2.append(pos['x'])
-        YR2.append(pos['y'])
-
     try:
-        [x,y] = LS_RTT(XR2,YR2,rtt_dist)
+        trp_pos = trp_positions_at(elapsed_s)
+        usable = [k for k in rtt_s if k in trp_pos]
+        constraint = ('sphere', EARTH_RADIUS_M) if len(usable) < 4 else None
+        x, rms, iterations = solve_rtt(rtt_s, trp_pos, constraint=constraint)
     except Exception as e:
-        log.logger_LocAlg.error(f'Error in RTT positioning algorithm with error: {e}')
+        log.logger_LocAlg.error(f'Error in RTT least squares: {e!r}', exc_info=True)
         return {}
-    
-    current_datetime = datetime.now(timezone.utc)
-    formatted_timestamp = current_datetime.strftime("%Y-%m-%dT%H:%M:%S.%fZ")    
+    log.logger_LocAlg.info(f"RTT solution x={x.round(2).tolist()} m, RMS residual {rms:.3f} m, "
+                           f"{iterations} iterations, constraint {constraint}")
+
+    formatted_timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     try:
-        lat, lon= cartesian_to_gps(x, y, 0)
+        lat, lon, h = ecef_to_geodetic(x[0], x[1], x[2])
     except Exception as e:
-        log.logger_LocAlg.error(f'Error in converting cartesian to gps with error: {e}')
+        log.logger_LocAlg.error(f'Error in converting ECEF to geodetic with error: {e}')
         return {}
-    result = { 'locationEstimate': {
-                            'shape': 'POINT',
-                            'point': {
-                                        'lat': lat, 
-                                        'lon': lon
-                                        }
-                            }, 
-             'timestampOfLocationEstimate': formatted_timestamp
-             }
+    log.logger_LocAlg.info(f"RTT solution geodetic: lat {lat:.6f}, lon {lon:.6f}, h {h:.1f} m")
+    result = {'locationEstimate': {'shape': 'POINT', 'point': {'lat': lat, 'lon': lon}},
+              'timestampOfLocationEstimate': formatted_timestamp}
     log.logger_LocAlg.info(f"Result of the estimation: {result}")
     return result
 
-
-# LEAST SQUARE ALGORITHM BASED ON RTT   
-def LS_RTT(XR2, YR2, D2):
-
-    GX, GY = np.meshgrid(np.arange(100, 301, 0.1), np.arange(100, 301, 0.1))
-    GPz = np.column_stack((GX.flatten(), GY.flatten()))
-
-
-    res = []
-    res= np.empty((len(GPz),len(XR2)))
-    for ii in range(len(XR2)):
-        d2 = np.sqrt((XR2[ii] - GPz[:, 0]) ** 2 + (YR2[ii] - GPz[:, 1]) ** 2)
-        res[:,ii]= ((d2 - D2[ii]) ** 2)
-
-    res = np.array(res)
-    i = np.argmin(np.sum(res, axis=1))
-    x = GPz[i]
-    return x
-
-# LEAST SQUARE ALGORITHM BASED ON TDOA   
-def LS_TDOA(XR1,YR1,D1, XR2, YR2, D2):
-
-    GX, GY = np.meshgrid(np.arange(100, 301, 0.1), np.arange(100, 301, 0.1))
-    GPz = np.column_stack((GX.flatten(), GY.flatten()))
-
-
-    res = []
-    res= np.empty((len(GPz),len(XR2)))
-    for ii in range(len(XR2)):
-        d1= np.sqrt( (XR1- GPz[:,0])**2 + (YR1-GPz[:,1])**2)
-        d2 = np.sqrt((XR2[ii] - GPz[:, 0]) ** 2 + (YR2[ii] - GPz[:, 1]) ** 2)
-
-        res[:,ii]= ((d1-d2) - (D1-D2[ii]))**2
-        ((d2 - D2[ii]) ** 2)
-
-    res = np.array(res)
-    i = np.argmin(np.sum(res, axis=1))
-    x = GPz[i]
-    return x
-
-def cartesian_to_gps(x, y, z):
-
-    # origin lat and lon are the coordinates of the origin of the cartesian system (0,0,0)
-    origin_lat = config.origin_lat 
-    origin_lon = config.origin_lon
-
-    earth_radius = 6378137.0 # Earth radius in meters
-    lat = origin_lat + (x / earth_radius) * (180 / math.pi)
-    lon = origin_lon + (y / earth_radius) * (180 / math.pi) / math.cos(origin_lat * math.pi / 180)
-    return lat, lon
+def ecef_to_geodetic(x, y, z):
+    """ECEF (m) -> WGS84 geodetic latitude, longitude (degrees) and ellipsoidal height (m), Bowring's method."""
+    a = WGS84_A
+    b = a * (1 - WGS84_F)
+    e2 = WGS84_F * (2 - WGS84_F)
+    ep2 = (a ** 2 - b ** 2) / b ** 2
+    p = math.hypot(x, y)
+    theta = math.atan2(z * a, p * b)
+    lat = math.atan2(z + ep2 * b * math.sin(theta) ** 3, p - e2 * a * math.cos(theta) ** 3)
+    lon = math.atan2(y, x)
+    h = p * math.cos(lat) + z * math.sin(lat) - a * math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    return math.degrees(lat), math.degrees(lon), h
