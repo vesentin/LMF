@@ -53,7 +53,6 @@ def extractPosModeSupported(mode_received,otdoa=False):
                 supported_modes.append(mode[i])
     return supported_modes
 
-
 # HANDLER OF PROVIDE CAPABILITIES
 def handle_provide_capabilities(body):
     if body['criticalExtensions'][0] == 'c1':
@@ -140,6 +139,7 @@ def handle_provide_capabilities(body):
                         BodyX= ProvideCabailities[items]
                         for items2 in BodyX:
                             log.logger_LPP.debug(f'Info provide capabilities on {items2}')
+
                     case 'nr-Multi-RTT-ProvideCapabilities-r16':
                         log.logger_LPP.info(f'Methods supported {items}')
                         info_method={'method':'nr-Multi-RTT',  'mode':['UE-Assisted','Network-based']}
@@ -170,7 +170,6 @@ def handle_provide_capabilities(body):
                         except:
                             log.logger_LPP.error('Error during extractPosModeSupported function')
 
-
                     case 'nr-DL-TDOA-ProvideCapabilities-r16':
                         log.logger_LPP.info(f'Methods supported {items}')
                         BodyX= ProvideCabailities[items]
@@ -179,7 +178,6 @@ def handle_provide_capabilities(body):
                         mode_received=  BodyX['nr-DL-TDOA-Mode-r16']['posModes']
                         for items2 in BodyX:
                             log.logger_LPP.debug(f'Info provide capabilities on {items2}')
-                        
                         try:
                             supported_modes= extractPosModeSupported(mode_received)
                             info_method={'method':'nr-DL-TDOA',  'mode':supported_modes}
@@ -277,7 +275,8 @@ def handle_request_assistance_data(body):
 
 
 # HANDLER OF PROVIDE LOCATION INFORMATION
-def handle_provide_location_information(body):
+def handle_provide_location_information(body, lmf_instance):
+    result = 'error'
 
     if body['criticalExtensions'][0] == 'c1':
         message_body = body['criticalExtensions'][1]
@@ -341,17 +340,22 @@ def handle_provide_location_information(body):
                         for items2 in BodyX:
                             match items2:
                                 case 'nr-Multi-RTT-SignalMeasurementInformation-r16':
-                                    
-                                    RTT_List_Meas= BodyX[items2]['nr-Multi-RTT-MeasList-r16']
-                                    log.logger_LPP_info(f"Number of RTT Measurement are: ", len(RTT_List_Meas))
-                                    log.logger_LPP.debug(f'Number of RTT Measurement are: {len(RTT_List_Meas)}')
-                                    # CALL FUNCTION TO COMPUTE THE ESTIMATION
+                                    UE_Rx_Tx= BodyX[items2]['nr-Multi-RTT-MeasList-r16']
+                                    log.logger_LPP.info(f"Number of RTT Measurement are: {len(UE_Rx_Tx)}")
+                                    log.logger_LPP.debug(f"Number of RTT Measurement are: {len(UE_Rx_Tx)}")
                                     try:
-                                        result= handle_RTT_measurements(RTT_List_Meas)
+                                        with lmf_instance.rtt_lock:
+                                            lmf_instance.rtt_measurements['ue'] = UE_Rx_Tx
+                                            ue_side = lmf_instance.rtt_measurements['ue']
+                                            gnb_side = lmf_instance.rtt_measurements['gnb']
+
+                                        if gnb_side is not None:
+                                            result = handle_RTT_measurements(ue_side, gnb_side)
+                                        else:
+                                            result = 'waiting'
                                     except:
                                         log.logger_LPP.error('Error during handle_RTT_measurements function')
                                         result = 'error'
-                                
                                 case 'nr-Multi-RTT-Error-r16':
                                     log.logger_LPP.debug(f'{items2}: are {BodyX[items2]}')
                                 case 'nr-Multi-RTT-SignalMeasurementInstances-r17':
@@ -359,7 +363,7 @@ def handle_provide_location_information(body):
 
                     case 'nr-DL-AoD-ProvideLocationInformation-r16':
                         log.logger_LPP.info(f'Received information on {items} ')
-                        log.logger_LPP.warning(f'Not supported: information for this {items} method ')
+                        log.logger_LPP.warning(f'Not supported: information for this {xitems} method ')
                         result = 'error'
 
                     case 'nr-DL-TDOA-ProvideLocationInformation-r16':
@@ -442,7 +446,7 @@ def handle_abort(body):
     result= 'abort'
     return result
 
-def create_lpp_session(methods_preference):
+def create_lpp_session(methods_preference, supi=None):
     transaction_number = random.randint(0, config.TRP_TXN_MIN - 1)
 
     while transaction_number in lmf.LMF_COMPUTING_DB.keys():
@@ -450,15 +454,17 @@ def create_lpp_session(methods_preference):
         if len(lmf.LMF_COMPUTING_DB) >= config.TRP_TXN_MIN:
             time.sleep(10)
         transaction_number = random.randint(0, config.TRP_TXN_MIN - 1)
+    if supi is None:
+        supi = 'unknown-set'
     jdata = {
         'correlationID': f'supl-session-{transaction_number}',
         'locationQoS': {'responseTime': 'LOW_DELAY', 'hAccuracy': 10, 'verticalRequested': False},
-        'supi': 'unknown-set'
+        'supi': supi
     }
     lmf.Lmf().create(jdata, transaction_number, methods_preference)
     return lmf.Lmf().get(transaction_number)
 
-def ensure_session_for_lpp(lpp_message_asn, default_method_preference=None):
+def ensure_session_for_lpp(lpp_message_asn, default_method_preference=None, supi=None):
     """
     Peek at an incoming LPP message's transaction number and create an
     LMF session for it if one doesn't already exist. This is LMF/LPP-layer
@@ -467,14 +473,15 @@ def ensure_session_for_lpp(lpp_message_asn, default_method_preference=None):
     """
     peeked = decodeLPP(lpp_message_asn)
     transaction_number = peeked['transactionID']['transactionNumber']
-
+    if supi is None:
+        supi = 'unknown-set'
     try:
         return lmf.Lmf().get(transaction_number)
     except KeyError:
         jdata = {
             'correlationID': f'supl-session-{transaction_number}',
             'locationQoS': {'responseTime': 'LOW_DELAY', 'hAccuracy': 10, 'verticalRequested': False},
-            'supi': 'unknown-set'
+            'supi': supi
         }
         lmf.Lmf().create(jdata, transaction_number, default_method_preference or [])
         return lmf.Lmf().get(transaction_number)
@@ -491,7 +498,6 @@ ASSISTANCE_METHOD = {
     'nr-DL-TDOA-RequestAssistanceData-r16': 'nr-DL-TDOA',
     'nr-Multi-RTT-RequestAssistanceData-r16': 'nr-Multi-RTT',
 }
-
 
 def requested_assistance_method(lpp_message_asn):
     decoded = decodeLPP(lpp_message_asn)
@@ -510,6 +516,18 @@ def requested_assistance_method(lpp_message_asn):
             return method
     return None
 
+def start_nrppa_netinit(instance):
+    try:
+        if instance.mode_method['method'] == 'nr-Multi-RTT':
+            instance.subscribe_N1N2()
+            if lmf.ensure_non_ue_subscription():
+                lmf.start_positioning_information_exchange(instance)
+                return True
+    except Exception as e:
+        log.logger_LPP.error(f"Multi-RTT: network-side measurements not started: {e!r}", exc_info=True)
+        return False
+    return False
+
 def generate_request_location_information(lmf_instance, request_lpp_asn, method, mode='UE-Assisted'):
     """
     Encoded LPP Request Location Information for 'method' ('nr-DL-TDOA', 'nr-Multi-RTT'),
@@ -518,6 +536,9 @@ def generate_request_location_information(lmf_instance, request_lpp_asn, method,
     """
     transaction_number = decodeLPP(request_lpp_asn)['transactionID']['transactionNumber']
     lmf_instance.set_method_mode({'mode': mode, 'method': method})
+    start_nrppa_netinit(lmf_instance)
+    if not start_nrppa_netinit(lmf_instance):
+        log.logger_LPP.warning(f'Multi-RTT: network-side is incomplete')
     body = lpp_gen.generate_lpp_request_location_request(method, mode, {'QoS': lmf_instance.QoS})
     lmf_instance.sequence_number += 1
     message = lpp_gen.generate_LPP_MESSAGE(transaction_number, False, lmf_instance.sequence_number, body)
@@ -619,6 +640,8 @@ def handleLPP(lpp_message_asn):
 
                     log.logger_LPP.info(f'Method select {mode_method_selected["method"]} with mode: {mode_method_selected["mode"]}')
                     lmf_instance.set_method_mode(mode_method_selected)
+                    if not start_nrppa_netinit(lmf_instance):
+                        log.logger_LPP.warning(f'Multi-RTT: network-side is incomplete')
 
                     QoS = lmf_instance.QoS
                     configuration = {'QoS': QoS}
@@ -662,15 +685,20 @@ def handleLPP(lpp_message_asn):
                 case 'provideLocationInformation':
                     log.logger_LPP.info(f'Handling {first_key} type of LPP message')
                     try:
-                        result = handle_provide_location_information(first_value)
-                    except:
-                        log.logger_LPP.error('Error during handle_provide_location_information function')
-                        ResponseLPP_Message_body = lpp_gen.generate_lpp_error("undefined")
-                        endTransaction = True
+                        result = handle_provide_location_information(first_value, lmf_instance)
+                    except Exception:
+                        log.logger_LPP.error('Error during handle_provide_location_information function', exc_info=True)
+                        result = 'error'
 
                     if result == 'error':
                         ResponseLPP_Message_body = lpp_gen.generate_lpp_error("undefined")
                         endTransaction = True
+                    elif result == 'incomplete':
+                        endFlag = True
+                        log.logger_LPP.warning("Something went wrong in the position computation")
+                    elif result == 'waiting':
+                        endFlag = True
+                        log.logger_LPP.info(f'Multi-RTT: UE Rx-Tx stored, waiting for the gNB side')
                     else:
                         endFlag = True
 
@@ -731,12 +759,16 @@ def handleLPP(lpp_message_asn):
             LPP_MESSAGE = lpp_gen.generate_LPP__with_ACK(transaction_idR['transactionNumber'], end_transactionR, lmf_instance.sequence_number, ack_sequence_number)
             response_bytes = encodeLPP(LPP_MESSAGE)  # CHANGED
             log.logger_LPP.debug(f"LPP_Handler - sequence_number: {lmf_instance.sequence_number}")
-            # CHANGED: removed lmf.send_message(...) call here
+        if result == "incomplete":
+            lmf.estimation_procedure_error({'transaction_number': transaction_idR["transactionNumber"]})
+            return response_bytes, lmf_instance
+        elif result == 'waiting':
+            return response_bytes, lmf_instance
         log.logger_LPP.info('END ESTIMATION PROCESS DUE TO ESTIMATION COMPLETE')
         log.logger_LPP.info(f'Estimation position:{result}')
         result.update({'transaction_number': transaction_idR["transactionNumber"]})
         lmf.estimation_procedure_completed(result)
-        return response_bytes, lmf_instance  # CHANGED: was "return 'OK'"
+        return response_bytes, lmf_instance
 
     elif ResponseLPP_Message_body == {}:
         response_bytes = None  # CHANGED

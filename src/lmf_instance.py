@@ -15,9 +15,6 @@ from datetime import datetime, timezone, timedelta
 import custom_log as log
 import random
 
-
-
-
 LPP_JSON = {
     "n1MessageContainer": {
         "n1MessageClass": "LPP",
@@ -27,6 +24,7 @@ LPP_JSON = {
     },
     "lcsCorrelationId": "string",
 }
+
 NRPPa_JSON = {
         "n2InfoContainer": {
             "n2InformationClass": "NRPPa",
@@ -39,7 +37,8 @@ NRPPa_JSON = {
             "serviceInstanceId": "LMF"
             },
         }
-        }
+}
+
 NRPPa_JSON_NON_UE = {
             "taiList": [{
                 "plmnId": {
@@ -80,15 +79,11 @@ LMF_DB = dict()
 # There is no event to wait for, because only one process at a time (transaction_ID and consequently IMSI) uses it
 LMF_POSITION_DB = dict()
 
-
-
-
 # Contains the localization information of a user during computation
 # The values are instances of the Lmf() class that contain the event to wait for
 # It is a dictionary indexed by transaction_number
 # I have the event to wait for
 LMF_COMPUTING_DB = dict()
-
 
 # Check if the position data is valid
 # and if the localization status is "finded"
@@ -135,6 +130,8 @@ class Lmf():
     lmf_port = config.LMF_PORT
 
     def create(self, jdata, _transaction_number,method_preference):
+        self.rtt_measurements = {'ue': None, 'gnb': None}
+        self.rtt_lock = threading.Lock()
         self.jdata = jdata
         self.transaction_number = _transaction_number
         self.event = Event()
@@ -421,14 +418,11 @@ def send_message(_encoded_message, proto, imsi,lcs_correlation=None, host=None, 
         else:
             raise Exception("Protocol not supported")
 
-        
-        
         log.logger_LMF_istance.debug(f"boundary: {boundary}")
         log.logger_LMF_istance.debug(f"json_message: {json_message}")
         log.logger_LMF_istance.debug(f"content_id: {content_id}")
         log.logger_LMF_istance.debug(f"_encoded_message: {_encoded_message}")
         log.logger_LMF_istance.debug(f"protoBinary: {protoBinary}")
-
 
         start_boundary = b"--" + boundary.encode()
         line_separator = b"\r\n"
@@ -447,8 +441,6 @@ def send_message(_encoded_message, proto, imsi,lcs_correlation=None, host=None, 
     except Exception as err:
         log.logger_LMF_istance.error(f"ERROR: [send_message]: {err}")
         return
-
-
 
 def cancel_location(ldr_reference):
 
@@ -503,11 +495,6 @@ def cancel_location(ldr_reference):
 
     return "ERROR"        
 
-        
-
-
-
-
 def determine_location_NO_DELAY(jdata):
     log.logger_LMF_istance.info('-------- Start determine_location with NO DELAY --------"')
     
@@ -529,7 +516,9 @@ def start_positioning_information_exchange(lmf_instance):
     """
     import NRPPa_message_gen as nrppa_gen
     import NRPPa_handler
-    RequestedSRSTx = {'resourceType': 'aperiodic', 'bandwidth': ('fR1', 'mHz100')}
+    if not trp_table.is_fresh():
+        query_trp_information()
+    RequestedSRSTx = {'numberOfTransmissions': 0, 'resourceType': 'periodic', 'bandwidth': ('fR1', 'mHz100')}
     UEReportingInfo = {'reportingAmount': 'ma1', 'reportingInterval': 'none'}
     UE_TEG_Info_Request = 'onDemand'
     message = nrppa_gen.PositioningInformationRequest(lmf_instance.transaction_number, RequestedSRSTx,

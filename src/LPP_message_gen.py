@@ -4,6 +4,7 @@ import re
 from prs_config import read_prs_config
 
 # FUNCTIONS FOR GENERATING THE LPP MESSAGES USED BY THE LMF
+
 # GENERATE LPP ABORT MESSAGE
 def generate_lpp_abort(type):
     # Type = undefined
@@ -68,7 +69,6 @@ def _multi_rtt_capabilities(band, bandwidth):
         }
     }
 
-
 POSITIONING_MODES = {
     'standalone': (4,3),
     'ue-based': (2,3),
@@ -126,8 +126,6 @@ def generate_lpp_request_capabilities(methods):
     return RequestCabailities
 
 # GENERATE LPP PROVIDE ASSISTANCE DATA FROM THE METHOD USED
-# For the moment the assistance data response is fixed and Multi-RTT and TDOA are supported
-# TODO fix the response based on the method and the capabilities of the networks
 def _prs_bandwidth(num_rb):
     if num_rb < 24 or num_rb > 272 or (num_rb - 24) % 4 != 0:
         raise ValueError(
@@ -145,7 +143,6 @@ def _prs_comb_size(comb_size):
         12: 'n12'
     }[comb_size]
 
-
 def _prs_num_symbols(num_symbols):
     return {
         2: 'n2',
@@ -153,7 +150,6 @@ def _prs_num_symbols(num_symbols):
         6: 'n6',
         12: 'n12'
     }[num_symbols]
-
 
 def _prs_repetition(repetition):
     return {
@@ -183,7 +179,7 @@ def _prs_time_gap(time_gap):
         32: 'n32'
     }[time_gap]
 
-#unused --------------------------------
+#----------unused, might be used if muting is implemented-----------
 def _prs_muting_repetition(repetition):
     return {
         1: 'n1',
@@ -191,7 +187,7 @@ def _prs_muting_repetition(repetition):
         4: 'n4',
         8: 'n8'
     }[repetition]
-#---------------------------------------
+#-------------------------------------------------------------------
 
 def read_gnb_cell_info(path):
     """
@@ -360,7 +356,6 @@ def _prs_comb_and_re_offset(comb_size, re_offset):
         re_offset
     )
 
-
 def _build_prs_resource(cfg, resource_id, phys_cell_id):
     return {
         'nr-DL-PRS-ResourceID-r16': resource_id,
@@ -375,11 +370,6 @@ def _build_prs_resource(cfg, resource_id, phys_cell_id):
         'dl-PRS-ResourceSymbolOffset-r16':
             cfg['SymbolStart'][resource_id],
 
-        #QLC info: mirrors OAI's own gNB-side create_qlc() (lpp_prs.c), which
-        #QLCs each PRS resource with the cell's first active SSB. Both current tests (band-78, NTN)
-        #use bitmap = 1, so ssb_index = 0 is correct for these deployments; would need to change
-        #if a config ever activates a different SSB pattern.
-
         'dl-PRS-QCL-Info-r16': (
             'ssb-r16',
             {
@@ -389,7 +379,6 @@ def _build_prs_resource(cfg, resource_id, phys_cell_id):
             }
         )
     }
-
 
 def _prs_periodicity(period, offset, scs=0):
     if offset >= period:
@@ -489,7 +478,7 @@ def prs_cfg_from_nrppa(prs):
         'NumPRSSymbols': [num_symbols] * len(resources),
         'PRSResourceRepetition': _enum_number(s['resourceRepetitionFactor'], 'rf'),
         'PRSResourceTimeGap': _enum_number(s['resourceTimeGap'], 'tg'),
-        'NumRB': s['pRSbandwidth'] * 4 + 20,   # inverse of _prs_bandwidth(): 1 -> 24 PRBs
+        'NumRB': s['pRSbandwidth'] * 4 + 20,
         'RBOffset': s['startPRB'],
         'CombSize': _enum_number(s['combSize'], 'n'),
         'NPRS_ID': [r['sequenceID'] for r in resources],
@@ -644,7 +633,6 @@ AD_TYPE = {
     'nr-Multi-RTT-RequestAssistanceData-r16': (2, 2),
 }
 
-
 def generate_lpp_request_assistance_data(method, phys_cell_id=None):
     if method not in AD_TYPE:
         log.logger_LPP.error(f"Unsupported method in generate_lpp_request_assistance_data: {method}")
@@ -673,7 +661,6 @@ def generate_lpp_request_assistance_data(method, phys_cell_id=None):
 
 # GENERATE LPP REQUEST LOCATION INFORMATION BASED ON METHOD, MODE
 def generate_lpp_request_location_request(method,mode,configuration):
-    
 
     QoS= configuration['QoS']
 
@@ -832,34 +819,39 @@ def generate_LPP__with_ACK(transaction_number, end_transaction, sequence_number,
 
 # GENERATE LPP PROVIDE LOCATION INFORMATION (UE / SUPL-client -> LMF direction)
 # Counterpart to generate_lpp_request_location_request(). Built by the SUPL client on behalf of
-# the UE, from the raw measurements the UE returns over its socket (see ue_stub.py for the format).
+# the UE, from the raw measurements the UE returns over its socket.
 import math
 
 _TC = 1 / (480000 * 4096)   # basic NR time unit Tc, seconds
 
 _SLOT_CHOICE = {15: 'scs15-r16', 30: 'scs30-r16', 60: 'scs60-r16', 120: 'scs120-r16'}
 
-
-def _encode_timing_value(value_s, k=0):
-    """
-    Seconds -> (CHOICE name, reported value) for nr-RSTD-r16 / nr-UE-RxTxTimeDiff-r16 at
-    resolution 2^k Tc. Inverse of HandleLocation.extract_meas_LPP(): the range is about
-    +-985024 Tc (+-0.5 ms), values outside it saturate at 0 / max.
-    """
+def _encode_tc(tc, k=0):
     factor = 2 ** k
     max_value = math.ceil(1970049 / factor)
-    v = math.floor((value_s / _TC + 985024) / factor) + 1
+    v = math.floor((tc  + 985024) / factor) + 1
     return (f'k{k}-r16', min(max(v, 0), max_value))
 
+_MEAS_DL_TDOA = {
+    'sfn': 'sfn_ref',
+    'slot': 'slot_ref',
+    'dl_prs_id': 'dl_prs_id_ref',
+}
 
-def _meas_common(m):
+def _meas_common(m, is_dltdoa = False):
     """Fields shared by DL-TDoA and Multi-RTT measurement elements."""
+    keys = _MEAS_DL_TDOA if is_dltdoa else {
+        'sfn': 'sfn',
+        'slot': 'slot',
+        'dl_prs_id': 'dl_prs_id',
+    }
+
     element = {
         'dl-PRS-ID-r16': m['dl_prs_id'],
         'nr-TimeStamp-r16': {
-            'dl-PRS-ID-r16': m['dl_prs_id'],
-            'nr-SFN-r16': m['sfn'] % 1024,
-            'nr-Slot-r16': (_SLOT_CHOICE[m.get('scs_khz', 15)], m['slot']),
+            'dl-PRS-ID-r16': m[keys['dl_prs_id']],
+            'nr-SFN-r16': m[keys['sfn']] % 1024,
+            'nr-Slot-r16': (_SLOT_CHOICE[m.get('scs_khz', 15)], m[keys['slot']]),
         },
         # placeholder: timing quality is not estimated by the UE yet
         'nr-TimingQuality-r16': {'timingQualityValue-r16': 1, 'timingQualityResolution-r16': 'm1'},
@@ -881,15 +873,12 @@ def generate_lpp_provide_location_information(method, report, k=0):
     meas = report['meas']
     match method:
         case 'nr-DL-TDOA':
+            is_dltdoa = True
             ref = report['reference']
-            toa = {m['dl_prs_id']: m['toa_ns'] for m in meas}
-            # The LMF (HandleLocation.handle_TDOA_measurements) expects the reference TRP
-            # first in the list, with RSTD 0
-            ordered = sorted(meas, key=lambda m: m['dl_prs_id'] != ref)
             elements = []
-            for m in ordered:
-                element = _meas_common(m)
-                element['nr-RSTD-r16'] = _encode_timing_value((m['toa_ns'] - toa[ref]) * 1e-9, k)
+            for m in meas:
+                element = _meas_common(m, is_dltdoa)
+                element['nr-RSTD-r16'] = _encode_tc(m['rstd_tc'], k)
                 elements.append(element)
             ies = {'nr-DL-TDOA-ProvideLocationInformation-r16': {
                 'nr-DL-TDOA-SignalMeasurementInformation-r16': {
@@ -900,7 +889,7 @@ def generate_lpp_provide_location_information(method, report, k=0):
             elements = []
             for m in meas:
                 element = _meas_common(m)
-                element['nr-UE-RxTxTimeDiff-r16'] = _encode_timing_value(m['rx_tx_ns'] * 1e-9, k)
+                element['nr-UE-RxTxTimeDiff-r16'] = _encode_tc(m['rx_tx_tc'])
                 elements.append(element)
             signal = {'nr-Multi-RTT-MeasList-r16': elements}
             if 'nta_offset' in report:      # 'nTA1'..'nTA4', see TS 37.355

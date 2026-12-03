@@ -11,6 +11,7 @@ import nrppa_codec
 import HandleLocation as HandleLocation
 from datetime import datetime, timezone
 import time
+import LPP_message_gen as  lpp_gen
 
 # NRPPa procedures that are UE-associated (TS 38.455): E-CID, positioning information exchange /
 # update, positioning activation / deactivation. All others (TRP information, Measurement, PRS
@@ -111,8 +112,6 @@ def handlePositioningActivationResponse(body,nrppatransactionID):
     mode = lmf_istance.mode_method["mode"]
 
     id_LMF_Measurement_ID = 1
-    trpID = [config.trpID]
-    lmf_istance.requested_trps = list(trpID)
     reportCharacteristics = 'onDemand'
     timingReportingGranularityFactor= 1
     optional_fields=[]
@@ -125,18 +124,19 @@ def handlePositioningActivationResponse(body,nrppatransactionID):
     if hasattr(lmf_istance, 'SlotNumber'): 
         optional_fields.append(lmf_istance.SlotNumber)
 
-
-    match method:
-        case 'nr-Multi-RTT':
-            tRPMeasurementQuantities =  'gNB-RxTxTimeDiff' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
-            nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID,id_LMF_Measurement_ID,trpID,reportCharacteristics,tRPMeasurementQuantities ,timingReportingGranularityFactor, optional_fields)
-        case 'nr-UL-TDOA':
-            tRPMeasurementQuantities =  'uL-RTOA' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
-            nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID,id_LMF_Measurement_ID,trpID,reportCharacteristics,tRPMeasurementQuantities ,timingReportingGranularityFactor, optional_fields)
-        case 'nr-UL-AoA':
-            tRPMeasurementQuantities =  'uL-AoA' #	'gNB-RxTxTimeDiff' #	uL-SRS-RSRP, 	uL-AoA, 	uL-RTOA,	...,	multiple-UL-AoA, 	uL-SRS-RSRPP
-            nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID,id_LMF_Measurement_ID,trpID,reportCharacteristics,tRPMeasurementQuantities ,timingReportingGranularityFactor, optional_fields)
-    return nrppa_message
+    quantities = {'nr-Multi-RTT': 'gNB-RxTxTimeDiff', 'nr-UL-TDOA': 'uL-RTOA', 'nr-UL-AoA': 'uL-AoA'}
+    tRPMeasurementQuantities = quantities[method]
+    trp_to_gnb = {e.trp_id: e.gnb_index for e in trp_table.snapshot() if e.gnb_index is not None}
+    if not trp_to_gnb:
+        trp_to_gnb = {config.trpID: None}
+    lmf_istance.requested_trps = sorted(trp_to_gnb)
+    messages = []
+    for trp_id, gnb_index in sorted(trp_to_gnb.items()):
+        nrppa_message = gen_nrppa.MeasurementRequest(nrppatransactionID, id_LMF_Measurement_ID, [trp_id], reportCharacteristics,
+                                                     tRPMeasurementQuantities, timingReportingGranularityFactor, optional_fields)
+        target = None if gnb_index is None else lpp_gen.read_gnb_cell_info(config.GNB_CONF_PATHS[gnb_index])
+        messages.append((nrppa_message, target))
+    return messages
 
 
 # Measured quantity in a Measurement Response -> field holding its value (TS 38.455)
@@ -164,7 +164,8 @@ def parse_measurement_response(body):
                 out.append({'trp_id': trp['tRP-ID'], 'quantity': quantity,
                             'value_s': HandleLocation.extract_meas_NRPPa(content[field]),
                             'sfn': ts.get('systemFrameNumber'),
-                            'slot': ts.get('slotIndex', (None, None))[1]})
+                            'slot': ts.get('slotIndex', (None, None))[1],
+                            'scs': ts.get('slotIndex', (None, None))[0]})
     return out
 
 
@@ -186,7 +187,9 @@ def handleMeasurementResponse(body, nrppatransactionID):
         return {"none": "none"}
 
     try:
-        result = HandleLocation.handle_NRPPa_measurements(lmf_istance.NRPPa_measurements, method)
+        result = HandleLocation.handle_NRPPa_measurements(lmf_istance.NRPPa_measurements, method, lmf_istance)
+        if result == 'waiting':
+            return {"none": "none"}
     except Exception as e:
         log.logger_NRPPa.error(f'Error in handling Measurement Response with error: {e!r}', exc_info=True)
         return {'result': "ERROR"}
@@ -346,9 +349,8 @@ def handleSuccessfulOutcome(Body):
             log.logger_NRPPa.info(f'Handling {typeNRPPaBody} type of EP')
             try:
                 handlePositioningInformationResponse(bodyIEs,nrppatransactionID)
-                SRSType = ('aperiodicSRS', { 'aperiodic': 'true'})
-                nrppa_message = gen_nrppa.PositioningActivationRequest(nrppatransactionID,SRSType)
-                # based on the information received and saved in the LMF_DATABASE
+                nrppa_message = handlePositioningActivationResponse([], nrppatransactionID)
+                UEassociatedMessage_FLAG = False
                 return {'nrrpa_message':nrppa_message}
             except:
                 log.logger_NRPPa.error('Error in handling Positioning Information Response')
@@ -561,13 +563,17 @@ def handlerNRPPa(nrppa_message_asn):
     
     if ResponseNRPPa_Message != {}:
         log.logger_NRPPa.debug(f'ResponseLPP_Message_body: {ResponseNRPPa_Message}')
-        nrppa_message_asn= encodeNRPPa(ResponseNRPPa_Message)  
-        log.logger_NRPPa.debug(nrppa_message_asn)  
-
-        if is_ue_associated(ResponseNRPPa_Message):
-            lmf.send_message(nrppa_message_asn,proto="ngap", imsi=lmf_istance.imsi)
+        if isinstance(ResponseNRPPa_Message, list):
+            for message, target in ResponseNRPPa_Message:
+                lmf.send_nonUEassociated(encodeNRPPa(message), targets=None if target is None else [target])
         else:
-            lmf.send_nonUEassociated(nrppa_message_asn)
+            nrppa_message_asn= encodeNRPPa(ResponseNRPPa_Message)
+            log.logger_NRPPa.debug(nrppa_message_asn)
+
+            if is_ue_associated(ResponseNRPPa_Message):
+                lmf.send_message(nrppa_message_asn,proto="ngap", imsi=lmf_istance.imsi)
+            else:
+                lmf.send_nonUEassociated(nrppa_message_asn)
 
     if ABORT_FLAG:
         log.logger_NRPPa.info('END ESTIMATION PROCESS BY ABORT PROCEDURE')

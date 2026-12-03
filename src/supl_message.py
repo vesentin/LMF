@@ -9,7 +9,7 @@ Reference: pycrate_asn1dir/ULP.py (OMA ULP / SUPL ASN.1 definitions)
 """
 
 from pycrate_asn1dir import ULP
-
+import re
 
 # ---------------------------------------------------------------------
 # Shared building blocks (reused across multiple message types)
@@ -24,7 +24,7 @@ def build_default_set_capabilities():
     (agpsSETassisted, agpsSETBased, autonomousGPS, aflt, ecid, eotd, otdoa)
     are all legacy 2G/3G/A-GNSS technologies -- this ULP schema version has
     no NR/5G-specific capability flag at all, so no value here can
-    correctly represent this project's actual UE capabilities. otdoa=True
+    correctly represent the capabilities of an NR UE. otdoa=True
     is used as the closest available legacy analogue, not a real claim.
     """
     return {
@@ -44,7 +44,6 @@ def build_default_set_capabilities():
             'rrc': True,
         },
     }
-
 
 def build_default_location_id():
     """
@@ -73,11 +72,11 @@ def build_supl_pos_with_lpp(lpp_message_bytes):
     Builds a SUPLPOS value (SUPL-POS.SUPLPOS) carrying a single LPP message.
 
     lpp_message_bytes: raw UPER-encoded LPP message bytes, e.g. produced by
-    LPP_handler.encodeLPP() on the LMF side, or by OAI's uper_encode_to_buffer
-    on the UE side.
+    LPP_handler.encodeLPP() on the LMF side.
 
     Note: lPPPayload is a SEQUENCE OF (list) of 1-3 LPP messages; this
-    function always wraps exactly one message per SUPLPOS, for simplicity.
+    function always wraps exactly one message per SUPLPOS, for simplicity 
+    and as a design choice.
     NR/5G LPP support requires the ver2-PosPayLoad-extension, since no
     lPPPayload option exists at the base PosPayLoad CHOICE level.
     """
@@ -118,7 +117,7 @@ def build_supl_pos_init(lpp_message_bytes):
     pos_init = {
         'sETCapabilities': build_default_set_capabilities(),
         'locationId': build_default_location_id(),
-    }    
+    }
     if lpp_message_bytes is not None:
        pos_init['suplpos'] = build_supl_pos_with_lpp(lpp_message_bytes)
 
@@ -141,7 +140,7 @@ def build_supl_response(pos_method='oTDOA'):
 
 def build_supl_init(pos_method='oTDOA'):
     """
-    Builds a minimal SUPLINIT value. 
+    Builds a minimal SUPLINIT value.
     Mandatory fields: posMethod and sLPMode.
 
     Same limitation as the rest due to the ULP version.
@@ -168,6 +167,7 @@ def build_supl_end():
 
 # Message-type CHOICE names, as defined in ULP.UlpMessage._cont.
 # Maps a short, convenient name to the exact ASN.1 CHOICE option name.
+
 ULP_MESSAGE_TYPES = {
     'SUPLSTART': 'msSUPLSTART',
     'SUPLRESPONSE': 'msSUPLRESPONSE',
@@ -177,7 +177,6 @@ ULP_MESSAGE_TYPES = {
     'SUPLINIT': 'msSUPLINIT',
 }
 
-
 def build_default_version():
     """
     Builds a minimal Version value (ULP-Components.Version).
@@ -186,27 +185,51 @@ def build_default_version():
     """
     return {'maj': 2, 'min': 0, 'servind': 0}
 
+IMSI_OCTETS = 8
 
-def build_set_session_id(session_id, client_name='None'):
+def convert_imsi(value):
+    """
+    str (IMSI digits) -> 8-byte BCD value for the SETId 'imsi' option.
+    dict (session ID value, full or setSessionID only) -> IMSI digit string,
+    or None if the SET did not identify itself with an IMSI.
+    """
+    if isinstance(value, str):
+        if not value.isdigit() or not 6 <= len(value) <= 15:
+            raise ValueError(f"invalid IMSI {value!r}")
+        nibbles = [int(d) for d in value] + [0xF] * (2 * IMSI_OCTETS - len(value))
+        return bytes((nibbles[i + 1] << 4) | nibbles[i] for i in range(0, 2 * IMSI_OCTETS, 2))
+
+    set_session_id = value.get('setSessionID', value)
+    kind, raw = set_session_id['setId']
+    if kind != 'imsi':
+        return None
+    digits = []
+    for byte in raw:
+        for nibble in (byte & 0x0F, byte >> 4):
+            if nibble == 0xF:
+                return ''.join(digits)
+            digits.append(str(nibble))
+    return ''.join(digits)
+
+def read_ue_imsi(conf_path):
+    """Reads the IMSI from the uicc0 section of an OAI UE conf file."""
+    with open(conf_path) as f:
+        match = re.search(r'^\s*imsi\s*=\s*"(\d+)"\s*;', f.read(), re.MULTILINE)
+    if match is None:
+        raise ValueError(f"no imsi found in {conf_path}")
+    return match.group(1)
+
+def build_set_session_id(session_id, imsi):
     """
     Builds a SetSessionID value (ULP-Components.SetSessionID).
-    Identifies the client side of a session.
-
     session_id: integer, 0-65535, picked by the client for this session.
-    client_name: string used as the 'nai' (Network Access Identifier)
-    SETId CHOICE option -- the simplest of the available SETId options
-    (msisdn/mdn/min/imsi/nai/iPAddress) to fill without a real subscriber
-    identity. If not given, defaults to a string derived from session_id
-    so distinct sessions are at least distinguishable in logs -- this is
-    still a placeholder identity, not a real one; no SETId option here
-    can currently be populated with genuine subscriber data.
+    imsi: IMSI digit string (converted here) or the 8-byte BCD value.
     """
-    if client_name is None:
-        client_name = f"ue-session-{session_id}"
-
+    if isinstance(imsi, str):
+        imsi = convert_imsi(imsi)
     return {
         'sessionId': session_id,
-        'setId': ('nai', client_name),
+        'setId': ('imsi', imsi),
     }
 
 def build_slp_session_id(session_id_bytes, ip_bytes=b'\x7f\x00\x00\x01'):
@@ -234,7 +257,7 @@ def _encode_ulp_pdu(session_id_value, message_type_name, message_value):
 
     Handles the two-pass 'length' field encoding: encodes once with a
     placeholder length, measures the real byte count, then re-encodes
-    with the correct length. This works because 'length' is a constrained
+    with the correct length. 'length' is a constrained
     integer (0-65535) and therefore always occupies the same number of
     bits in UPER regardless of its value.
     """
@@ -244,7 +267,6 @@ def _encode_ulp_pdu(session_id_value, message_type_name, message_value):
     choice_name = ULP_MESSAGE_TYPES[message_type_name]
     pdu_type = ULP.ULP.ULP_PDU
 
-    # First pass: placeholder length = 0
     pdu_value = {
         'length': 0,
         'version': build_default_version(),
@@ -254,7 +276,6 @@ def _encode_ulp_pdu(session_id_value, message_type_name, message_value):
     pdu_type.set_val(pdu_value)
     real_length = len(pdu_type.to_uper())
 
-    # Second pass: real length
     pdu_value['length'] = real_length
     pdu_type.set_val(pdu_value)
     encoded = pdu_type.to_uper()
@@ -265,13 +286,11 @@ def _encode_ulp_pdu(session_id_value, message_type_name, message_value):
     )
     return encoded
 
-
 def decode_ulp_pdu(data):
     """
     Decodes raw bytes as a ULP_PDU and returns (message_type_name,
     message_value, session_id_value), using the short names from
     ULP_MESSAGE_TYPES rather than the raw ASN.1 CHOICE option names.
-
     """
     pdu_type = ULP.ULP.ULP_PDU
     pdu_type.from_uper(data)
@@ -309,7 +328,6 @@ def recv_ulp_pdu(sock, max_buffer_size=65536):
             msg_type, msg_value, session_id_value = decode_ulp_pdu(buffer)
             return msg_type, msg_value, session_id_value
         except Exception:
-            # Not enough bytes yet to decode a complete message -- keep reading.
             continue
 
 # ---------------------------------------------------------------------
@@ -321,11 +339,9 @@ def encode_supl_pos_init(session_id_value, lpp_message_bytes):
     message_value = build_supl_pos_init(lpp_message_bytes)
     return _encode_ulp_pdu(session_id_value, 'SUPLPOSINIT', message_value)
 
-
 def encode_supl_pos(session_id_value, lpp_message_bytes):
     message_value = build_supl_pos_with_lpp(lpp_message_bytes)
     return _encode_ulp_pdu(session_id_value, 'SUPLPOS', message_value)
-
 
 def encode_supl_start(session_id_value):
     message_value = build_supl_start()
@@ -339,21 +355,22 @@ def encode_supl_response(session_id_value, pos_method='oTDOA'):
     message_value = build_supl_response(pos_method)
     return _encode_ulp_pdu(session_id_value, 'SUPLRESPONSE', message_value)
 
-
 def encode_supl_end(session_id_value):
     message_value = build_supl_end()
     return _encode_ulp_pdu(session_id_value, 'SUPLEND', message_value)
 
 import struct
 
+#----------------unused, may be deleted once fully checked -------------
 def send_prs_payload_to_ue(sock, ue_payload_bytes):
     """
     Frame and send raw UPER NR-DL-PRS-AssistanceData-r16 bytes to the
     OAI UE's SUPL socket listener. Minimal header: 4-byte big-endian
-    payload length, no magic/version/type yet -- see supl_socket.c.
+    payload length, no magic/version/type.
     """
     header = struct.pack('>I', len(ue_payload_bytes))
     sock.sendall(header + ue_payload_bytes)
+#-----------------------------------------------------------------------
 
 def _recv_exact(sock, n):
     data = b''
@@ -363,7 +380,6 @@ def _recv_exact(sock, n):
             raise ConnectionError("Socket closed before the full payload was received")
         data += chunk
     return data
-
 
 def recv_ue_payload(sock):
     """
@@ -422,7 +438,7 @@ if __name__ == '__main__':
     print("All SUPL message builders validated successfully.")
 
     # --- ULP_PDU envelope test ---
-    session_id_value = {'setSessionID': build_set_session_id(1, 'test-client')}
+    session_id_value = {'setSessionID': build_set_session_id(1, '001010000000001')}
     wrapped = encode_supl_pos_init(session_id_value, lpp_bytes)
     print(f"\nULP_PDU-wrapped SUPLPOSINIT: {len(wrapped)} bytes")
 

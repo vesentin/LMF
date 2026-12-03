@@ -17,6 +17,7 @@ from supl_message import (
     recv_ulp_pdu,
     send_prs_payload_to_ue,
     recv_ue_payload,
+    read_ue_imsi,
 )
 
 #SUPL server
@@ -26,7 +27,7 @@ PORT = 65001
 #OAI side socket listener
 UE_HOST = "127.0.0.1"
 UE_PORT = 65000
-UE_REPLY_TIMEOUT_S = 10
+UE_REPLY_TIMEOUT_S = 30
 
 # Request Location Information field -> method name used by generate_lpp_provide_location_information
 REQUESTED_METHODS = {
@@ -42,11 +43,13 @@ ASSISTANCE_FIELD = {
 transaction_id = random.randint(1, 200)
 sequence_number = 0
 
-session_id_value = {'setSessionID': build_set_session_id(session_id=transaction_id, client_name='oai-ue-sim')}
-
 parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 parser.add_argument("-m", "--method", choices=["dltdoa", "multirtt", "netinit"], default="netinit", help="Positioning method: dltdoa or multirtt or netinit")
+parser.add_argument("--ue-conf", default="/home/vesentin/pntnWtrace/ue.band66.3gnb.multiru.tn.conf", help="OAI UE conf file to read the IMSI from")
 args = parser.parse_args()
+
+set_imsi = read_ue_imsi(args.ue_conf)
+session_id_value = {'setSessionID': build_set_session_id(session_id=transaction_id, imsi=set_imsi)}
 
 numerology = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['SCS']
 n_prbs = read_gnb_cell_info(config.GNB_CONF_PATHS[0])['dl_carrier_bandwidth']
@@ -126,7 +129,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_sock:
              if msg_type == 'SUPLINIT':
                  print(f"Network-initiated mode has started")
                  session_id_value = dict(slp_session_id_value)
-                 session_id_value['setSessionID'] =  build_set_session_id(session_id=transaction_id, client_name='oai-ue-sim')
+                 session_id_value['setSessionID'] =  build_set_session_id(session_id=transaction_id, imsi=set_imsi)
                  state = 'POS_INIT'
              else:
                  print(f"ERROR: expected SUPLINIT, got {msg_type}. Aborting session.")

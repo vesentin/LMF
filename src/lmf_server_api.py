@@ -15,7 +15,7 @@ import dataclasses
 
 import socket
 from supl_message import (build_slp_session_id, encode_supl_response, encode_supl_pos,
-                          encode_supl_end, encode_supl_init, recv_ulp_pdu)
+                          encode_supl_end, encode_supl_init, recv_ulp_pdu, convert_imsi)
 
 active_requests = dict()
 
@@ -331,7 +331,8 @@ def supl_server_loop():
                         elif msg_type == 'SUPLPOSINIT':
                             if 'suplpos' in msg_value:
                                 request_lpp_bytes = msg_value['suplpos']['posPayLoad'][1]['lPPPayload'][0]
-                                ensure_session_for_lpp(request_lpp_bytes)
+                                supi = convert_imsi(session_id_value)
+                                ensure_session_for_lpp(request_lpp_bytes, supi=supi)
                                 response_bytes, lmf_instance = handleLPP(request_lpp_bytes)
                                 if response_bytes is not None:
                                     conn.sendall(encode_supl_pos(session_id_value, response_bytes))
@@ -345,7 +346,8 @@ def supl_server_loop():
                                     log.logger_LMF_API.info(f"SUPL: requested location information ({method})")
                             else:
                                 request_fields = [REQUEST_METHOD[m] for m in config.SUPL_METHOD_PREFERENCE]
-                                lmf_instance = create_lpp_session(config.SUPL_METHOD_PREFERENCE)
+                                supi = convert_imsi(session_id_value)
+                                lmf_instance = create_lpp_session(config.SUPL_METHOD_PREFERENCE, supi)
                                 request_capabilities = generate_lpp_request_capabilities(request_fields)
                                 request_message = generate_LPP_MESSAGE(lmf_instance.transaction_number, False, lmf_instance.sequence_number, request_capabilities)
                                 request_bytes = encodeLPP(request_message)
