@@ -67,8 +67,6 @@ trpID= 1
 
 #Config information for the Location Alogorthms
 # origin lat and lon are the coordinates of the origin of the cartesian system (0,0,0)
-origin_lat = 0
-origin_lon = 0
 gNBPos= [{'x': 0,'y': 0},             
          {'x': 0,'y':300},
          {'x': 300,'y':0},
@@ -88,6 +86,7 @@ DEFAULT_GNB_CONF_FILES = [
     "gnb1.sa.band255.u0.25prb.rfsim.ntn-leo-RegenWithPRS.trace.multiru.conf",
     "gnb2.sa.band255.u0.25prb.rfsim.ntn-leo-RegenWithPRS.trace.multiru.conf",
 ]
+
 GNB_CONF_FILES = [f.strip() for f in
                   (os.environ.get('GNB_CONF_FILES') or ','.join(DEFAULT_GNB_CONF_FILES)).split(',')
                   if f.strip()]
@@ -103,3 +102,7 @@ SUPL_METHOD_PREFERENCE = ['nr-Multi-RTT', 'nr-DL-TDOA']
 # Network-based method started directly by a determine-location request, skipping the LPP
 # capability exchange over NAS: 'nr-Multi-RTT', 'nr-UL-TDOA', or None (LPP capabilities first).
 NETWORK_BASED_METHOD = 'nr-Multi-RTT'
+
+# Approximate UE position (ECEF, m) used to unfold the DL-TDoA RSTDs (expected RSTD).
+# Must be within ~150 km of range difference of the truth; here ~70 km from the true UE.
+UE_APPROX_ECEF = [-3264770.8, -5013802.7, 2209906.2]

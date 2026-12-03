@@ -10,6 +10,7 @@ services:
     environment:
       - GNB_CONF_FILES=${GNB_CONF_FILES:-}
       - LMF_LOG_LEVEL=${LMF_LOG_LEVEL:-INFO}
+      - WALL_CLOCK_EPOCH_ZERO=${WALL_CLOCK_EPOCH_ZERO:-0}
     expose:
       - "4321"
     ports:
@@ -21,6 +22,7 @@ services:
       - ./envoy_proxy/envoy.yaml:/etc/envoy/envoy.yaml
       - ${OAI_CONF_DIR}/${UE_PRS_CONF:-ue.band255.3gnb.multiru.ntn-leo-RegenWithPRS.trace.conf}:/LMF/prs.conf:ro
       - ${GNB_CONF_DIR}:/LMF/gnb_confs:ro
+      - ${GNB_TRACE_DIR:-./gnb_traces}:/LMF/gnb_traces:ro
     restart: on-failure
     networks:
       privnet:
